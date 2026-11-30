@@ -37,7 +37,7 @@ namespace KombiShift2.Gameplay
         public const float OwnerTarget = 50f;          // US$ handed to the owner per working day
         public const float DieselPerLitre = 1.55f;     // US$ per litre (assumed 2026 pump price)
         public const float LitresPerKilometre = .12f;  // loaded Toyota Hiace, city driving
-        public const float DayStartMinutes = 5.5f * 60f, DayEndMinutes = 20f * 60f;
+        public const float DayStartMinutes = 7f * 60f, DayEndMinutes = 20f * 60f;   // 07:00: full daylight from the first trip
         public const float GameMinutesPerSecond = 1f / 3f, TurnaroundMinutes = 15f;
         public const int DaysPerWeek = 6, RecordsPerRoute = 10;
         const string Key = "KombiShift2.Career";
@@ -181,6 +181,7 @@ namespace KombiShift2.Gameplay
             state ??= new State();
             if (state.crews == null || state.crews.Count == 0) state.crews = DefaultCrews();
             state.today ??= new KombiDayLedger(); state.records ??= new List<KombiRouteRecord>(); state.champions ??= new List<string>();
+            if (state.clock < DayStartMinutes) state.clock = DayStartMinutes;   // saves from before the 07:00 start
         }
         static List<KombiCrew> DefaultCrews() => new()
         {

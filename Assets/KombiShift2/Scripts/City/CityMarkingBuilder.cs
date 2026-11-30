@@ -59,6 +59,8 @@ namespace KombiShift2.City
                 foreach (var j in junctions)
                 {
                     float d = CityRoadGeometry.Flat(p, j.transform.position); if (d > j.radius + 40f) continue;
+                    // Nothing inside the junction box itself (lines from neighbouring road pieces used to leak in).
+                    if (d < j.radius * 1.25f) return -1f;
                     float line = j.radius * .85f;
                     if (j.arms != null && !j.roundabout)
                     {
@@ -238,7 +240,7 @@ namespace KombiShift2.City
         }
         static float Median(IEnumerable<float> values) { var list = values.OrderBy(x => x).ToList(); return list[list.Count / 2]; }
 
-        const int CacheVersion = 2;
+        const int CacheVersion = 3;
         static void SaveArms(string path, List<float[]> data)
         {
             try { using var w = new System.IO.BinaryWriter(System.IO.File.Create(path)); w.Write(data.Count); foreach (var a in data) { w.Write(a.Length); foreach (var f in a) w.Write(f); } }

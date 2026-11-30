@@ -142,7 +142,7 @@ namespace KombiShift2.CameraSystem
         void OnGUI()
         {
             if(vehicle==null)return;
-            if(director!=null&&(director.Paused||director.Finished))return;
+            if(director!=null&&(!director.RaceStarted||director.Paused||director.Finished))return;
             if(button==null){button=new GUIStyle(GUI.skin.button){fontSize=14,fontStyle=FontStyle.Bold};hint=new GUIStyle(GUI.skin.label){fontSize=13,alignment=TextAnchor.MiddleCenter};hint.normal.textColor=new Color(.85f,.9f,.92f);}
             Rect safe=Screen.safeArea;float scale=KombiShift2.UI.KombiHudScale.For(safe);var old=GUI.matrix;
             GUI.matrix=Matrix4x4.TRS(new Vector3(safe.x,Screen.height-safe.yMax),Quaternion.identity,Vector3.one*scale);

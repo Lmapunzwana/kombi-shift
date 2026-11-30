@@ -37,22 +37,28 @@ namespace KombiShift2.UI
             // Outline the bay the kombi body must fit in: the service check allows the centre 1.2 m either side
             // and the stopping radius along the road; the box adds half a kombi (0.95 m wide, 2.4 m long).
             var service=target.ServicePoint;Vector3 forward=Vector3.ProjectOnPlane(service.forward,Vector3.up).normalized,right=Vector3.Cross(Vector3.up,forward);
-            float halfWidth=1.2f+.95f,halfLength=director.StoppingRadius+2.4f;
+            // The real loading bay: up to Lateral m either side of the loading line, from BayLength m behind the stop to 3 m past it.
+            float halfWidth=PassengerStation.Lateral+.95f,halfLength=(PassengerStation.BayLength+3f)*.5f;Vector3 bayCentre=service.position+forward*((3f-PassengerStation.BayLength)*.5f);
             for(int i=0;i<64;i++)
             {
                 float t=i/64f*4f;int side=Mathf.FloorToInt(t);float along=t-side;
                 Vector2 a=side==0?new Vector2(-1,-1):side==1?new Vector2(1,-1):side==2?new Vector2(1,1):new Vector2(-1,1);
                 Vector2 b=side==0?new Vector2(1,-1):side==1?new Vector2(1,1):side==2?new Vector2(-1,1):new Vector2(-1,-1);
                 Vector2 c=Vector2.Lerp(a,b,along);
-                ring.SetPosition(i,service.position+right*(c.x*halfWidth)+forward*(c.y*halfLength)+Vector3.up*.07f);
+                ring.SetPosition(i,bayCentre+right*(c.x*halfWidth)+forward*(c.y*halfLength)+Vector3.up*.07f);
             }
         }
         void OnGUI()
         {
-            if(target==null||ring==null||!ring.enabled||Camera.main==null)return;
-            var p=Camera.main.WorldToScreenPoint(target.ServicePoint.position+Vector3.up*1.2f);
-            if(p.z<0)return;float distance=Vector3.Distance(target.ServicePoint.position,director.Vehicle.transform.position);
-            GUI.Box(new Rect(Mathf.Clamp(p.x-170,5,Screen.width-345),Mathf.Clamp(Screen.height-p.y-35,110,Screen.height-95),340,60),target.name+"  /  "+Mathf.RoundToInt(distance)+" m\n"+state);
+            if(target==null||ring==null||!ring.enabled||Camera.main==null||director==null||!director.RaceStarted||director.Paused||director.Finished)return;
+            var p=Camera.main.WorldToScreenPoint(target.ServicePoint.position+Vector3.up*2.2f);
+            // Only when the stop is actually on screen (never pinned to a screen edge over other HUD text).
+            if(p.z<0||p.x<40||p.x>Screen.width-40||p.y<40||p.y>Screen.height-40)return;
+            float distance=Vector3.Distance(target.ServicePoint.position,director.Vehicle.transform.position);
+            Rect r=new(p.x-110,Screen.height-p.y-26,220,52);
+            KombiUI.Fill(r,new Color(.02f,.035f,.04f,.8f));KombiUI.Fill(new Rect(r.x,r.y,3,r.height),state=="READY"?KombiUI.Win:KombiUI.Amber);
+            KombiUI.Label(new Rect(r.x+12,r.y+3,r.width-16,24),target.name.ToUpperInvariant()+"   "+Mathf.RoundToInt(distance)+" m",KombiUI.Small,KombiUI.Chalk);
+            KombiUI.Label(new Rect(r.x+12,r.y+25,r.width-16,24),state,KombiUI.Small,state=="READY"?KombiUI.Win:KombiUI.Amber);
         }
         void OnDestroy(){if(director!=null)director.TripChanged-=Changed;if(material!=null)Destroy(material);}
     }

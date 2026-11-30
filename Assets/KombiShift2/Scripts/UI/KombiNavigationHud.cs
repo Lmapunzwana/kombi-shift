@@ -144,7 +144,8 @@ namespace KombiShift2.UI
 
         private void OnGUI()
         {
-            if (vehicle == null || gameDirector == null || gameDirector.Paused || gameDirector.Finished) return;
+            // Only while driving: not during the briefing/countdown, pause or result screens.
+            if (vehicle == null || gameDirector == null || !gameDirector.RaceStarted || gameDirector.Paused || gameDirector.Finished) return;
             if (label == null)
             {
                 label = Style(16,TextAnchor.MiddleLeft,Color.white);
@@ -193,18 +194,19 @@ namespace KombiShift2.UI
             if (detailed || gameDirector.CareerActive)
             {
                 float today = KombiCareer.Today.Net + gameDirector.GrossEarnings - gameDirector.Law.TotalFines - gameDirector.RepairExpenses - gameDirector.FuelSpent;
-                if (gameDirector.CareerActive) lines.Add($"Owner ${KombiCareer.OwnerTarget:0}: ${today:0.00} today");
+                if (detailed && gameDirector.CareerActive) lines.Add($"Owner ${KombiCareer.OwnerTarget:0}: ${today:0.00} today");
             }
-            lines.Add($"Delivered {gameDirector.Delivered}   Limit {gameDirector.Law.SpeedLimit:0}");
+            // Compact by default: delivered is already in the panel above, fines are off.
+            if (detailed) lines.Add($"Speed limit {gameDirector.Law.SpeedLimit:0}");
             if (detailed || health < 85f) lines.Add($"Condition {health:0}%   T repair ${gameDirector.Condition.RepairPrice}");
-            if (detailed || gameDirector.Law.TotalFines > 0) lines.Add($"Fines ${gameDirector.Law.TotalFines}");
+
             if (detailed)
             {
                 lines.Add($"XP {gameDirector.Quality.XP}   Happiness {gameDirector.Happiness:0}%");
                 if (gameDirector.CareerActive) lines.Add($"Day {KombiCareer.Day} {KombiCareer.Clock}  Diesel ${gameDirector.FuelSpent:0.00}");
                 if (gameDirector.CareerActive) lines.Add($"Reputation {KombiCareer.Reputation:0}");
             }
-            lines.Add(detailed ? "U: compact HUD" : "U: more detail");
+            if (detailed) lines.Add("U: compact HUD");
             Rect condition = new Rect(layout.Stats.x, 88, 200, 12 + lines.Count * 24);
             Panel(condition);
             for (int n = 0; n < lines.Count; n++) GUI.Label(new Rect(condition.x+12,92+n*24,180,22), lines[n], small);
@@ -219,6 +221,8 @@ namespace KombiShift2.UI
                 foreach (var rival in gameDirector.Rivals)
                 {
                     if (rival == null) continue;
+                    // Dark backing so the names stay readable over bright buildings.
+                    KombiUI.Fill(new Rect(18,rivalY,Mathf.Min(300,width-260),22),new Color(.02f,.035f,.04f,.72f));
                     GUI.color = rival.MarkerColor;
                     string claim = rival.Target == null ? rival.State.ToString() : $"{rival.Target.name} {Vector3.Distance(rival.transform.position,rival.Target.ServicePoint.position):0}m";
                     GUI.Label(new Rect(24,rivalY,Mathf.Min(560,width-260),22), detailed ? $"{rival.name.Replace("Rival Kombi - ","")}: {rival.PassengersTaken} | {claim}" : $"{rival.name.Replace("Rival Kombi - ","")}: {rival.PassengersTaken} aboard", small);

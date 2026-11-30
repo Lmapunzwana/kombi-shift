@@ -77,6 +77,7 @@ public class MusicManager : MonoBehaviour
         }
 
         showDebugOnScreen = false;             // debug status box is not for players
+        showControls = false;                  // old default-style Radio/Music buttons hidden (N changes station)
         userVolume = PlayerPrefs.GetFloat("KombiShift.MusicVolume", audioSource.volume);
         AddRadioFolder();
         if (inOnboarding) PlayOnboarding();
@@ -379,7 +380,8 @@ public class MusicManager : MonoBehaviour
 
     void OnGUI()
     {
-        if (audioSource == null) return;
+        // The old Radio/Music buttons drew in Unity's default style on every screen. N still changes station.
+        if (audioSource == null || !showControls) return;
 
         float s = Mathf.Clamp(Screen.height / 1000f, 0.75f, 1.5f);
         GUI.matrix = Matrix4x4.Scale(new Vector3(s, s, 1f));

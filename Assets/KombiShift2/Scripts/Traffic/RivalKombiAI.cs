@@ -32,7 +32,7 @@ namespace KombiShift2.Traffic
         private bool headingHome;
         private float nextHomeCheck, progressAt, forceUntil, junctionWaitStart, lastMovedAt, flippedSince;
         private bool waitingAtRed, queued;
-        private float nextRoadCheck, offRoadSince, nextNoPathLog;
+        private float nextRoadCheck, offRoadSince, nextNoPathLog, reverseUntil, nextReverse, reverseSteer;
         private Vector3 movedAnchor;
         private void RecoverOntoRoad()
         {
@@ -50,6 +50,8 @@ namespace KombiShift2.Traffic
         private readonly RaycastHit[] obstacles = new RaycastHit[64];
         private readonly Collider[] congestion = new Collider[32];
         public int PassengersTaken { get; private set; }
+        // What is directly ahead when the kombi is held up (diagnostics for logs and the tour).
+        public string Blocker { get; private set; } = "";
         // Riders currently on board and the stop each one wants to get off at.
         private readonly Dictionary<StationPassenger, PassengerStation> riders = new();
         public int Onboard => riders.Count;
@@ -159,7 +161,7 @@ namespace KombiShift2.Traffic
             // Off the asphalt (verge, pavement, open ground) for 5 s: back onto the road.
             if (Time.time >= nextRoadCheck) { nextRoadCheck = Time.time + .5f; offRoadSince = CityRoadGeometry.OnRoad(transform.position) ? 0f : offRoadSince == 0f ? Time.time : offRoadSince; }
             if (offRoadSince > 0f && Time.time - offRoadSince > 5f) { offRoadSince = 0f; RecoverOntoRoad(); return; }
-            if ((flippedSince > 0f && Time.time - flippedSince > 2f) || Time.time - lastMovedAt > (waitingAtRed || queued ? 60f : 15f)) { RecoverOntoRoad(); return; }
+            if ((flippedSince > 0f && Time.time - flippedSince > 2f) || Time.time - lastMovedAt > (waitingAtRed || queued ? 60f : profile.ignoresRules ? 8f : 15f)) { RecoverOntoRoad(); return; }
             var terminal = Array.Find(stations, x => x != null && x.Terminal);
             bool checkHome = !headingHome && terminal != null && Time.time >= nextHomeCheck;
             if (checkHome) nextHomeCheck = Time.time + 1f;
@@ -428,6 +430,7 @@ namespace KombiShift2.Traffic
             float detectionDistance = Mathf.Max(14f, Mathf.Max(actualSpeed * profile.followingSeconds + 8f, actualSpeed * actualSpeed / (2f * braking) + 8f));
             bool clear = Clear(origin, transform.forward, detectionDistance, out var obstacle);
             blockedTime = clear ? 0f : blockedTime + Time.fixedDeltaTime;
+            Blocker = clear ? "" : $"{obstacle.collider.name}{(obstacle.rigidbody != null ? " (vehicle)" : "")} {obstacle.distance:0.0} m";
             // Passing is restricted to a second same-direction lane in the baked road metadata.
             var junction=CityIntersection.Near(point);
             if(road!=null)
@@ -523,6 +526,16 @@ namespace KombiShift2.Traffic
                     if (ahead <= 0f || gap > 90f) continue;
                     desiredSpeed = Mathf.Min(desiredSpeed, Mathf.Sqrt(14f * 14f + 2f * braking * .7f * Mathf.Max(0f, gap)));
                 }
+            // Wedged on a corner or kerb with nothing ahead: back up 1.4 s with the wheel turned the other way,
+            // then drive on, like a driver making a three-point turn.
+            if (Time.time >= reverseUntil && desiredSpeed > 1f && clear && actualSpeed < .4f && Time.time - lastMovedAt > 2.5f && Time.time >= nextReverse)
+            { reverseUntil = Time.time + 1.4f; nextReverse = Time.time + 5f; reverseSteer = -Mathf.Sign(steering) * profile.maxSteering; Say("Backing up to make the turn"); }
+            if (Time.time < reverseUntil)
+            {
+                for (int i = 0; i < wheels.Length; i++)
+                { wheels[i].steerAngle = i < 2 ? reverseSteer : 0f; wheels[i].brakeTorque = 0f; wheels[i].motorTorque = -profile.acceleration * .7f * body.mass * wheels[i].radius / 4f; }
+                return;
+            }
             float error = desiredSpeed - actualSpeed;
             for (int i = 0; i < wheels.Length; i++)
             {
