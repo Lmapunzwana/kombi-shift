@@ -80,6 +80,9 @@ public class MusicManager : MonoBehaviour
         showControls = false;                  // old default-style Radio/Music buttons hidden (N changes station)
         userVolume = PlayerPrefs.GetFloat("KombiShift.MusicVolume", audioSource.volume);
         AddRadioFolder();
+        // A new random song order every time the game starts, like a shuffled playlist.
+        Shuffle(drivingTracks); Shuffle(onboardingTracks);
+        drivingIndex = 0; onboardingIndex = 0;
         if (inOnboarding) PlayOnboarding();
     }
 
@@ -94,6 +97,8 @@ public class MusicManager : MonoBehaviour
         if (KeyDown(KeyCode.N)) NextRadioStation();
         // Radio stations play one after another.
         if (drivingMusicActive && !inOnboarding && !userPaused && radioOverride != null && !audioSource.isPlaying) NextRadioStation();
+        // A driving song that has finished (stopped at time 0, not paused part-way) moves on to the next shuffled song.
+        if (drivingMusicActive && !inOnboarding && !userPaused && radioOverride == null && audioSource.clip != null && !audioSource.isPlaying && audioSource.time <= .01f && drivingTracks != null && drivingTracks.Length > 1) NextDrivingTrack();
 
         // Test key: press M to force the driving music (delete when finished testing)
         if (MKeyDown())
@@ -196,6 +201,13 @@ public class MusicManager : MonoBehaviour
         new() { name = "Kombi FM - Evening rank",     bpm = 120f, root = 196f, chords = new[] { 0, 5, 7, 5 },  style = Style.KombiFm },
     };
     readonly Dictionary<int, AudioClip> stationCache = new();
+
+    static void Shuffle(AudioClip[] list)
+    {
+        if (list == null) return;
+        var random = new System.Random(System.Environment.TickCount);
+        for (int i = list.Length - 1; i > 0; i--) { int j = random.Next(i + 1); (list[i], list[j]) = (list[j], list[i]); }
+    }
 
     // Drop-in songs: every audio file in Assets/Resources/Radio joins the driving playlist and the radio
     // (N key), in file-name order. No Inspector setup needed.
@@ -523,7 +535,8 @@ public class MusicManager : MonoBehaviour
         else
         {
             audioSource.clip = chosen;
-            audioSource.loop = true;
+            // Driving songs play once each and then the next shuffled song starts (see Update).
+            audioSource.loop = drivingTracks == null || drivingTracks.Length <= 1;
             audioSource.Play();
         }
         Log("Driving track: " + chosen.name);
