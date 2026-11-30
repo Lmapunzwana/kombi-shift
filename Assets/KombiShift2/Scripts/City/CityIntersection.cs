@@ -81,7 +81,7 @@ namespace KombiShift2.City
                     {if(!CityRoadGeometry.Across(At(d),travel,out float l,out float r)||l+r>normal+1f)break;m=d;}
                     arm.mouth=Mathf.Clamp(m,radius*.5f,radius+10f);
                 }
-                arm.stopLine=arm.mouth+(arm.control=="Signal"?ZebraLength+1.2f:.8f);
+                arm.stopLine=arm.mouth+1f;   // 1 m back from the junction edge (no zebra crossing in front of it)
                 if(CityRoadGeometry.Across(At(arm.stopLine),travel,out float left,out float rightKerb))
                 {arm.leftKerb=left;arm.rightKerb=rightKerb;arm.centreShift=(rightKerb-left)*.5f;}
                 else{arm.leftKerb=arm.rightKerb=Mathf.Max(2.5f,arm.width*.5f);arm.centreShift=0f;}

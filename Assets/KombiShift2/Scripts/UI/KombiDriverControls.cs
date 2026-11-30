@@ -75,14 +75,13 @@ namespace KombiShift2.UI
         void SetMirror(bool on) { mirrorOn = on; PlayerPrefs.SetInt(MirrorKey, on ? 1 : 0); }
         public bool MirrorOn { get => mirrorOn; set => SetMirror(value); }
 
-        static bool touchSeen;   // shown only once the screen has actually been touched
         void OnGUI()
         {
-            // On-screen van buttons are for touch screens; on a PC every one has a key (shown in the camera hint).
-            if (Input.touchCount > 0) touchSeen = true;
-            if (director == null || !director.RaceStarted || director.Paused || director.Finished || pixel == null || !touchSeen) return;
-            button ??= new GUIStyle(GUI.skin.button) { fontSize = 13, fontStyle = FontStyle.Bold, wordWrap = true };
-            small ??= new GUIStyle(GUI.skin.label) { fontSize = 11, alignment = TextAnchor.MiddleCenter };
+            // Mirror and van buttons while driving (not during the briefing, pause or result screens).
+            if (director == null || !director.RaceStarted || director.Paused || director.Finished || pixel == null) return;
+            // Condensed type on one line, so "HAZARD" or "MIRROR" never breaks into two lines.
+            button ??= new GUIStyle(GUI.skin.button) { font = KombiUI.Text, fontSize = 15, wordWrap = false, clipping = TextClipping.Overflow, alignment = TextAnchor.MiddleCenter };
+            small ??= new GUIStyle(GUI.skin.label) { font = KombiUI.Text, fontSize = 12, alignment = TextAnchor.MiddleCenter };
             Rect safe = Screen.safeArea; float scale = KombiHudScale.For(safe);
             var old = GUI.matrix; var oldColour = GUI.color;
             GUI.matrix = Matrix4x4.TRS(new Vector3(safe.x, Screen.height - safe.yMax), Quaternion.identity, Vector3.one * scale);

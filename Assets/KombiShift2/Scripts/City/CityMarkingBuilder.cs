@@ -23,7 +23,7 @@ namespace KombiShift2.City
     // - four-lane roads (12 m+): double solid white centre, broken white lane lines (solid near
     //   junctions) and solid yellow edge lines 0.3 m inside each kerb;
     // - junctions: lines end at the measured stop line; white stop line across the approach half at
-    //   signals and stop signs, a zebra crossing between the stop line and the junction at signals,
+    //   signals and stop signs (no zebra crossings, to keep junctions simple),
     //   broken give-way line at yield arms. Signals and stopping traffic use the same stop line.
     public static class CityMarkingBuilder
     {
@@ -149,19 +149,6 @@ namespace KombiShift2.City
                     Vector3 stop = junction.ArmPoint(arm, arm.stopLine);
                     if (arm.control == "Signal" || arm.control == "Stop")
                     { Strip(stop + left * .05f, stop + left * (half - .25f), .3f, white, whiteTris); stopLines++; }
-                    if (arm.control == "Signal")
-                    {
-                        // Zebra across the whole carriageway: 0.5 m blocks with 0.5 m gaps, 3 m long, between
-                        // the stop line and the junction mouth.
-                        Vector3 mid = junction.ArmPoint(arm, arm.mouth + CityIntersection.ZebraLength * .5f + .2f);
-                        float total = arm.leftKerb + arm.rightKerb;
-                        Vector3 rightSide = -left;
-                        for (float d = .4f; d + .5f < total - .4f; d += 1f)
-                        {
-                            Vector3 c = mid + left * (arm.leftKerb + arm.centreShift) - left * (d + .25f);
-                            Strip(c - outward * CityIntersection.ZebraLength * .5f, c + outward * CityIntersection.ZebraLength * .5f, .5f, white, whiteTris);
-                        }
-                    }
                 }
             }
 
@@ -232,7 +219,7 @@ namespace KombiShift2.City
         }
         static float Median(IEnumerable<float> values) { var list = values.OrderBy(x => x).ToList(); return list[list.Count / 2]; }
 
-        const int CacheVersion = 4;
+        const int CacheVersion = 6;
         static void SaveArms(string path, List<float[]> data)
         {
             try { using var w = new System.IO.BinaryWriter(System.IO.File.Create(path)); w.Write(data.Count); foreach (var a in data) { w.Write(a.Length); foreach (var f in a) w.Write(f); } }
