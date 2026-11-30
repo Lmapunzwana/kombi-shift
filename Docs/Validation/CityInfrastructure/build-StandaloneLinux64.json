@@ -1,11 +1,11 @@
 {
-    "utc": "2026-11-30T16:28:32.3845200Z",
+    "utc": "2026-11-30T16:35:25.2821900Z",
     "unity": "6000.6.2f1",
     "platform": "StandaloneLinux64",
     "result": "Succeeded",
     "output": "/home/jayden-mapasure/Desktop/Builds/CityInfrastructure2026/Linux/KombiShift2.x86_64",
     "errors": 0,
     "warnings": 50,
-    "bytes": 390199812,
-    "seconds": 44.620506999999996
+    "bytes": 390192292,
+    "seconds": 56.797067999999996
 }

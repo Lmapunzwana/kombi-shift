@@ -102,7 +102,6 @@ namespace KombiShift2.City
                 if (widths.Count < 3) continue;
                 float roadWidth = widths[widths.Count / 2]; roads++; measuredSections += widths.Count;
                 if (roadWidth < 5.5f) continue;
-                bool fourLane = roadWidth >= 12f;
 
                 // One painted line [offset] metres right of the centre (negative: left), relative to the half width when [relative].
                 void Line(System.Func<Section, float> offset, float on, float period, bool solidNearJunction, bool skipOpenings, int side, List<Vector3> v, List<int> t)
@@ -131,16 +130,11 @@ namespace KombiShift2.City
                         distance = end;
                     }
                 }
-                if (fourLane)
-                {
-                    Line(_ => .1f, 1f, 1f, false, false, 0, white, whiteTris);
-                    Line(_ => -.1f, 1f, 1f, false, false, 0, white, whiteTris);
-                    Line(x => (x.left + x.right) * .25f, 3f, 9f, true, true, 1, white, whiteTris);
-                    Line(x => -(x.left + x.right) * .25f, 3f, 9f, true, true, -1, white, whiteTris);
-                    Line(x => (x.left + x.right) * .5f - .3f, 1f, 1f, false, true, 1, yellow, yellowTris);
-                    Line(x => -(x.left + x.right) * .5f + .3f, 1f, 1f, false, true, -1, yellow, yellowTris);
-                }
-                else Line(_ => 0f, 3f, 9f, true, false, 0, white, whiteTris);
+                // Kept deliberately simple, as in driving sims: one dashed white centre line (3 m line,
+                // 9 m gap) and a solid white edge line 0.35 m inside each kerb, broken at side streets.
+                Line(_ => 0f, 3f, 12f, false, false, 0, white, whiteTris);
+                Line(x => (x.left + x.right) * .5f - .35f, 1f, 1f, false, true, 1, white, whiteTris);
+                Line(x => -(x.left + x.right) * .5f + .35f, 1f, 1f, false, true, -1, white, whiteTris);
             }
 
             foreach (var junction in junctions)
@@ -155,8 +149,6 @@ namespace KombiShift2.City
                     Vector3 stop = junction.ArmPoint(arm, arm.stopLine);
                     if (arm.control == "Signal" || arm.control == "Stop")
                     { Strip(stop + left * .05f, stop + left * (half - .25f), .3f, white, whiteTris); stopLines++; }
-                    if (arm.control == "GiveWay")
-                    { for (float d = .2f; d < half - .4f; d += 1.2f) Strip(stop + left * d, stop + left * Mathf.Min(d + .6f, half - .25f), .3f, white, whiteTris); stopLines++; }
                     if (arm.control == "Signal")
                     {
                         // Zebra across the whole carriageway: 0.5 m blocks with 0.5 m gaps, 3 m long, between
@@ -240,7 +232,7 @@ namespace KombiShift2.City
         }
         static float Median(IEnumerable<float> values) { var list = values.OrderBy(x => x).ToList(); return list[list.Count / 2]; }
 
-        const int CacheVersion = 3;
+        const int CacheVersion = 4;
         static void SaveArms(string path, List<float[]> data)
         {
             try { using var w = new System.IO.BinaryWriter(System.IO.File.Create(path)); w.Write(data.Count); foreach (var a in data) { w.Write(a.Length); foreach (var f in a) w.Write(f); } }

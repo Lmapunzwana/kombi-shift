@@ -38,8 +38,8 @@ Shader "Kombi Shift/City Asphalt World"
    fixed3 a=tex2D(_MainTex,uv).rgb;
    float grey=dot(a,float3(.2126,.7152,.0722));
    a=lerp(grey.xxx,a,.08)*.7;
-   float patch=step(.94,frac(sin(dot(floor(IN.worldPos.xz/3),float2(12.9898,78.233)))*43758.5453));
-   float3 asphalt=a*_Color.rgb*lerp(1,.72,patch);
+   // Plain, even asphalt (the old random dark 3 m "repair patches" looked like dirty tiles).
+   float3 asphalt=a*_Color.rgb;
    float3 albedo=asphalt;
    float3 normal=UnpackNormal(tex2D(_BumpMap,uv));
    float smoothness=1-tex2D(_RoughnessMap,uv).r;
