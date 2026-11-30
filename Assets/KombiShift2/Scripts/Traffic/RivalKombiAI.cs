@@ -32,6 +32,7 @@ namespace KombiShift2.Traffic
         private bool headingHome;
         private float nextHomeCheck, progressAt, forceUntil, junctionWaitStart, lastMovedAt, flippedSince;
         private bool waitingAtRed, queued;
+        private float nextRoadCheck, offRoadSince, nextNoPathLog;
         private Vector3 movedAnchor;
         private void RecoverOntoRoad()
         {
@@ -104,8 +105,19 @@ namespace KombiShift2.Traffic
                 }
             }
         }
+        // At the start the rivals at the front of the rank load first.
+        public void LoadNow(PassengerStation rank)
+        {
+            if (rank == null || State == RivalState.Boarding || !rank.HasWaiting || !rank.InBay(transform)) return;
+            target = rank; destinationIndex = NearestRouteIndex(rank.ServicePoint.position);
+            State = RivalState.Boarding; StartCoroutine(Collect());
+        }
         public void StopForShiftEnd() { shiftEnded = true; if (target != null) target.Release(transform); Brake(); }
-        private void Say(string text) { Activity = text; ActivityChanged?.Invoke(this, text); }
+        private void Say(string text)
+        {
+            if (text != Activity) Debug.Log($"KOMBI_RIVAL {name} t={Time.timeSinceLevelLoad:0.0}s at {transform.position:F0} {body?.linearVelocity.magnitude * 3.6f:0} km/h: {text}");
+            Activity = text; ActivityChanged?.Invoke(this, text);
+        }
         private void Awake()
         {
             cabin = GetComponent<KombiPassengerCabin>(); body = GetComponent<Rigidbody>();
@@ -122,8 +134,14 @@ namespace KombiShift2.Traffic
                 wheels[i] = wheel;
             }
         }
+        static PhysicsMaterial slick;
+        private readonly Collider[] beside = new Collider[16];
         private void Start()
         {
+            // Body panels slide off each other: frictionless with Minimum combine, so a side-swipe with the
+            // player or another kombi never glues the two together (wheels keep their own grip).
+            slick ??= new PhysicsMaterial("Kombi body (slides)") { dynamicFriction = 0f, staticFriction = 0f, frictionCombine = PhysicsMaterialCombine.Minimum, bounciness = .05f };
+            foreach (var c in GetComponentsInChildren<Collider>()) if (!(c is WheelCollider) && !c.isTrigger) c.sharedMaterial = slick;
             routeIndex = NearestRouteIndex(transform.position); startedAt = Time.time;
             director = FindFirstObjectByType<KombiShiftGameDirector>();
             if(CityTripSession.Active)cityNavigation=gameObject.AddComponent<CityRivalNavigation>();
@@ -138,6 +156,9 @@ namespace KombiShift2.Traffic
             if (CityRoadRecovery.IsFlipped(transform)) { if (flippedSince == 0f) flippedSince = Time.time; } else flippedSince = 0f;
             // Creeping does not count: at least 6 m every 15 s.
             if ((transform.position - movedAnchor).sqrMagnitude > 36f) { movedAnchor = transform.position; lastMovedAt = Time.time; }
+            // Off the asphalt (verge, pavement, open ground) for 5 s: back onto the road.
+            if (Time.time >= nextRoadCheck) { nextRoadCheck = Time.time + .5f; offRoadSince = CityRoadGeometry.OnRoad(transform.position) ? 0f : offRoadSince == 0f ? Time.time : offRoadSince; }
+            if (offRoadSince > 0f && Time.time - offRoadSince > 5f) { offRoadSince = 0f; RecoverOntoRoad(); return; }
             if ((flippedSince > 0f && Time.time - flippedSince > 2f) || Time.time - lastMovedAt > (waitingAtRed || queued ? 60f : 15f)) { RecoverOntoRoad(); return; }
             var terminal = Array.Find(stations, x => x != null && x.Terminal);
             bool checkHome = !headingHome && terminal != null && Time.time >= nextHomeCheck;
@@ -157,7 +178,7 @@ namespace KombiShift2.Traffic
                 State = RivalState.Depart;
                 // At the terminal any stop near the bay counts: exact alignment is not required to drop off.
                 float toBay = FlatDistance(target.ServicePoint.position, transform.position);
-                if (toBay < 6f || (toBay < 12f && blockedTime > 3f))
+                if (toBay < 6f || (toBay < 12f && blockedTime > 3f) || ReadyToLoad(target))
                 {
                     Brake();
                     if (body.linearVelocity.magnitude < 1f) FinishTrip();
@@ -167,7 +188,7 @@ namespace KombiShift2.Traffic
             else if (Time.time >= nextDeparture && (target == null || !(target.HasWaiting || Drops(target) > 0) || (target.Reserved && Drops(target) == 0) || Time.time >= nextEvaluation)) ChooseTarget();
             if (target == null) { State = RivalState.Cruise; CruiseRoute(); return; }
             float distance = FlatDistance(target.ServicePoint.position, transform.position);
-            if ((distance < 2.2f || (distance < 4f && Drops(target) > 0)) && target.MatchesApproach(transform))
+            if (!full && ReadyToLoad(target))
             {
                 Brake();
                 if (body.linearVelocity.magnitude > .5f) return;
@@ -182,6 +203,17 @@ namespace KombiShift2.Traffic
                 FollowRoute();
             }
         }
+        // In the stop's bay and either at the front or queued behind a vehicle standing at the stop:
+        // a rank has room for several kombis, so the second and third in line load as well.
+        private bool ReadyToLoad(PassengerStation stop)
+        {
+            if (stop == null) return false;
+            if (stop.DoubleParked(transform)) return true;
+            if (!stop.InBay(transform)) return false;
+            if (stop.Along(transform) > -2.5f) return true;
+            if (Clear(transform.position + Vector3.up, transform.forward, 9f, out var ahead)) return false;
+            return ahead.rigidbody != null && ahead.rigidbody.linearVelocity.magnitude < 1f;
+        }
         // Go to the terminal when full, when no passengers are left ahead, or when the clock says it is time to finish.
         private bool ShouldHeadToTerminal(PassengerStation terminal)
         {
@@ -191,7 +223,8 @@ namespace KombiShift2.Traffic
             {
                 if (station == null || station.Terminal) continue;
                 if (Drops(station) == 0 && !(station.HasWaiting && Onboard < cabin.Seats.Length)) continue;
-                if (station == target || !float.IsPositiveInfinity(RouteDistance(NearestRouteIndex(station.ServicePoint.position)))) { demandAhead = true; break; }
+                // In the city a stop behind is still reachable round the block: never go home empty while people wait.
+                if (station == target || cityNavigation != null || !float.IsPositiveInfinity(RouteDistance(NearestRouteIndex(station.ServicePoint.position)))) { demandAhead = true; break; }
             }
             if (!demandAhead) return true;
             if (director == null) return false;
@@ -228,14 +261,24 @@ namespace KombiShift2.Traffic
             gameObject.SetActive(false);
         }
         private void CruiseRoute() => FollowRoute();
+        private Rigidbody PlayerBody => director != null && director.Vehicle != null ? director.Vehicle.GetComponent<Rigidbody>() : null;
+        private float PlayerDistance() => director != null && director.Vehicle != null ? FlatDistance(director.Vehicle.transform.position, transform.position) : float.PositiveInfinity;
+        // Push harder while the player is close and both kombis want the same queue (traffic rules and passing checks still apply).
+        private float RaceBoost() => target != null && !target.Terminal && director != null && target == director.PlayerTargetStation && PlayerDistance() < 120f ? profile.raceBoost : 1f;
         private void FollowRoute()
         {
             if(cityNavigation!=null && target!=null)
             {
                 routeIndex=NearestRouteIndex(transform.position);
                 Vector3 point=cityNavigation.Point(target.ServicePoint);
-                if(!cityNavigation.HasPath){Brake();return;}
-                Drive(point,speed*profile.speedMultiplier);
+                // Never sit still for lack of a plan: follow the trip road until a route is found.
+                if(!cityNavigation.HasPath){if(Time.time>=nextNoPathLog){nextNoPathLog=Time.time+5f;Say("No direct route to "+target.name+": following the trip road");}point=LanePoint(Mathf.Clamp(NearestRouteIndex(transform.position+transform.forward*15f),0,route.Length-1));}
+                // Ruthless crews cruise at about 100 km/h wherever the road is straight (Drive slows for bends),
+                // but brake in time to stop in the bay of the stop they are going for.
+                float cruise=profile.ignoresRules?Mathf.Max(27.8f,speed*profile.speedMultiplier*RaceBoost()):speed*profile.speedMultiplier*RaceBoost();
+                float toStop=FlatDistance(target.ServicePoint.position,transform.position);
+                cruise=Mathf.Min(cruise,Mathf.Sqrt(2f*profile.braking*.5f*Mathf.Max(0f,toStop-2f))+1.5f);
+                Drive(point,cruise);
                 return;
             }
             if (FlatDistance(route[routeIndex].position, transform.position) < 5f)
@@ -244,7 +287,7 @@ namespace KombiShift2.Traffic
                 if (routeIndex == 0) direction = 1;
                 routeIndex = Mathf.Clamp(routeIndex + direction, 0, route.Length - 1);
             }
-            Drive(LanePoint(routeIndex), speed * profile.speedMultiplier);
+            Drive(LanePoint(routeIndex), speed * profile.speedMultiplier * RaceBoost());
         }
         public static Vector3 LeftOffset(Vector3 forward, float width) => -Vector3.Cross(Vector3.up, forward.normalized) * width;
         private Vector3 LanePoint(int index)
@@ -261,30 +304,58 @@ namespace KombiShift2.Traffic
             for (int i = routeIndex; i != index; i += direction) distance += FlatDistance(route[i].position, route[i + direction].position);
             return distance;
         }
+        // A stop just ahead (up to 80 m, same direction) with people waiting and free seats is always taken:
+        // a kombi crew never drives past a full queue to chase a stop further on.
+        private PassengerStation QueueJustAhead()
+        {
+            if (Onboard >= cabin.Seats.Length) return null;
+            PassengerStation best = null; float nearest = float.MaxValue;
+            foreach (var s in stations)
+            {
+                if (s == null || s.Terminal || !s.HasWaiting) continue;
+                float along = s.Along(transform), lateral = Mathf.Abs(Vector3.Dot(transform.position - s.ServicePoint.position, s.ServicePoint.right));
+                Vector3 f = s.ServicePoint.forward; f.y = 0f;
+                if (along < -80f || along > 3f || lateral > 8f || Vector3.Dot(transform.forward, f.normalized) < .5f) continue;
+                if (-along < nearest) { nearest = -along; best = s; }
+            }
+            return best;
+        }
         private void ChooseTarget()
         {
+            var queue = QueueJustAhead();
+            if (queue != null)
+            {
+                if (queue != target) Say("Pulling in at " + queue.name + " (waiting " + queue.WaitingCount + ")");
+                target = queue; destinationIndex = NearestRouteIndex(queue.ServicePoint.position); nextEvaluation = Time.time + profile.reassessSeconds; return;
+            }
             // A rider whose stop is now behind the kombi gets off at the next stop ahead instead.
             var behind = new List<StationPassenger>();
             foreach (var r in riders) if (r.Key != null && r.Value != null && !r.Value.Terminal && r.Value != target && float.IsPositiveInfinity(RouteDistance(NearestRouteIndex(r.Value.ServicePoint.position)))) behind.Add(r.Key);
             foreach (var person in behind) riders[person] = NextStopAhead();
             nextEvaluation = Time.time + profile.reassessSeconds;
             PassengerStation best = null; float bestValue = float.NegativeInfinity, currentValue = float.NegativeInfinity; int bestIndex = routeIndex;
+            var playerTarget = director != null ? director.PlayerTargetStation : null;
             foreach (var station in stations)
             {
                 if (station == null || station.Terminal || direction < 0) continue;
                 int drops = Drops(station);
-                bool canBoard = station.HasWaiting && !station.Reserved && Onboard < cabin.Seats.Length;
+                bool canBoard = station.HasWaiting && Onboard < cabin.Seats.Length;
                 if (!canBoard && drops == 0) continue;
                 int index = NearestRouteIndex(station.ServicePoint.position);
                 int count = Physics.OverlapSphereNonAlloc(station.ServicePoint.position, 10f, congestion, ~0, QueryTriggerInteraction.Ignore);
                 int vehicles = 0;
-                for (int i = 0; i < count; i++) if (congestion[i].attachedRigidbody != null && congestion[i].attachedRigidbody != body) vehicles++;
-                float utility = profile.Utility(canBoard ? station.WaitingCount : 0, cabin.Seats.Length - Onboard, RouteDistance(index), speed, vehicles, false) + drops * profile.passengerValue;
+                for (int i = 0; i < count; i++) if (congestion[i].attachedRigidbody != null && congestion[i].attachedRigidbody != body && congestion[i].attachedRigidbody != PlayerBody) vehicles++;
+                float routeDistance = RouteDistance(index);
+                if (float.IsPositiveInfinity(routeDistance) && cityNavigation != null) routeDistance = FlatDistance(station.ServicePoint.position, transform.position) * 2f;   // round the block
+                float utility = profile.Utility(canBoard ? station.WaitingCount : 0, cabin.Seats.Length - Onboard, routeDistance, speed, vehicles, false) + drops * profile.passengerValue;
+                // Like real kombi crews, go for the queue the player is about to load from.
+                if (canBoard && station == playerTarget) utility += profile.contestBonus;
                 if (station == target) currentValue = utility;
                 if (utility > bestValue) { best = station; bestValue = utility; bestIndex = index; }
             }
             if (target != null && (target.HasWaiting || Drops(target) > 0) && best != target && bestValue < currentValue + profile.switchAdvantage) return;
-            if (best != target && best != null) Say("Targeting " + best.name + " (waiting " + best.WaitingCount + ", dropping " + Drops(best) + ")");
+            if (best != target && best != null)
+                Say(best == playerTarget && profile.contestBonus > 0f && PlayerDistance() < 250f ? "Racing you to " + best.name + "!" : "Targeting " + best.name + " (waiting " + best.WaitingCount + ", dropping " + Drops(best) + ")");
             target = best; destinationIndex = bestIndex;
         }
         private IEnumerator Collect()
@@ -308,7 +379,7 @@ namespace KombiShift2.Traffic
             if (stop.HasWaiting && Onboard < cabin.Seats.Length)
                 yield return stop.Board(transform, cabin.Doorway, cabin.Seats, Onboard,
                     person => { PassengersTaken++; riders[person] = PickDestination(stop); Say("Picked up passenger for " + (riders[person] != null ? riders[person].name : "the terminal") + " - " + Onboard + " on board"); },
-                    () => !shiftEnded && isActiveAndEnabled && stop != null && stop.MatchesApproach(transform) && body.linearVelocity.magnitude < .6f && FlatDistance(transform.position, stop.ServicePoint.position) < 4f);
+                    () => !shiftEnded && isActiveAndEnabled && stop != null && stop.CanLoadFrom(transform) && body.linearVelocity.magnitude < .6f);
             stop.Release(transform); target = null; State = RivalState.Depart; nextDeparture = Time.time + 2f;
             Say("Departing " + stop.name); routeIndex = NearestRouteIndex(transform.position);
         }
@@ -317,6 +388,8 @@ namespace KombiShift2.Traffic
         {
             var other = hit.rigidbody;
             if (other == null || other.linearVelocity.magnitude > 1f) return false;
+            // Not past the stop this kombi wants to load at: queue behind (or pull alongside) instead.
+            if (target != null && !target.Terminal && target.HasWaiting && Onboard < cabin.Seats.Length && FlatDistance(target.ServicePoint.position, other.position) < 20f) return false;
             var rival = other.GetComponentInParent<RivalKombiAI>();
             if (rival != null && (rival.State == RivalState.Boarding || rival.FinishedTrip)) return true;
             foreach (var station in stations)
@@ -345,6 +418,7 @@ namespace KombiShift2.Traffic
             point+=transform.right*passOffset;
             var condition=GetComponent<KombiShift2.Vehicle.KombiVehicleCondition>();
             if(condition!=null)desiredSpeed*=condition.PowerFactor;
+            point += SideClearance(ref desiredSpeed);
             Vector3 delta = point - transform.position; delta.y = 0f;
             float steering = Vector3.SignedAngle(transform.forward, delta, Vector3.up);
             desiredSpeed *= Mathf.Lerp(1f, .25f, Mathf.InverseLerp(10f, 65f, Mathf.Abs(steering)));
@@ -358,15 +432,23 @@ namespace KombiShift2.Traffic
             var junction=CityIntersection.Near(point);
             if(road!=null)
             {
-                desiredSpeed=Mathf.Min(desiredSpeed,road.speedLimit/3.6f*profile.LimitTolerance);
+                // Ruthless crews ignore the posted limit; only physics (about 80 km/h) holds them back.
+                desiredSpeed=Mathf.Min(desiredSpeed,profile.ignoresRules?28f:road.speedLimit/3.6f*profile.LimitTolerance);
                 // Overtake a kombi loading at a stop, or (aggressive kombis) a queue that has stood still for 4 s.
                 bool stoppedAtStop=!clear&&(ServiceStopAhead(obstacle)||(profile.personality==RivalPersonality.Aggressive&&obstacle.rigidbody!=null&&obstacle.rigidbody.linearVelocity.magnitude<1f&&blockedTime>4f));
-                if(!passing && profile.allowOvertaking && (road.allowPassing && road.width>=13f || stoppedAtStop) && junction==null && !clear && obstacle.rigidbody!=null && obstacle.distance>4f && blockedTime>(stoppedAtStop?.8f:2f) && Mathf.Abs(steering)<8f && Time.time>nextPass)
+                bool slowAhead=!clear&&obstacle.rigidbody!=null&&Vector3.Dot(obstacle.rigidbody.linearVelocity,transform.forward)<desiredSpeed*.8f;
+                // Within 35 m of the stop it wants to load at, a rival never overtakes into a spot past the stop.
+                bool nearOwnStop=target!=null&&!target.Terminal&&target.HasWaiting&&Onboard<cabin.Seats.Length&&target.Along(transform)>-35f&&target.Along(transform)<3f;
+                if(nearOwnStop)slowAhead=false;
+                // Ruthless crews also pass near junctions and from a queued stop (obstacle about 4 m ahead of the centre).
+                if(!passing && !nearOwnStop && profile.allowOvertaking && (road.allowPassing && road.width>=13f || stoppedAtStop || profile.ignoresRules&&(slowAhead||stoppedAtStop)) && (junction==null||profile.ignoresRules) && !clear && obstacle.rigidbody!=null && obstacle.distance>2.8f && blockedTime>(stoppedAtStop||profile.ignoresRules?.5f:2f) && Mathf.Abs(steering)<12f && Time.time>nextPass)
                 {
                     Vector3 lane=origin+transform.right*3.1f;
-                    if(Clear(lane,transform.forward,stoppedAtStop?35f:45f,out _) && Clear(lane,-transform.forward,stoppedAtStop?12f:20f,out _)){passing=true;servicePass=stoppedAtStop;passUntil=Time.time+(stoppedAtStop?5f:7f);Say(stoppedAtStop?"Overtaking a kombi loading at the stop":"Passing slow traffic in a clear same-direction lane");}
+                    // The passing lane must be road all the way: never overtake over a kerb or verge.
+                    bool asphalt=CityRoadGeometry.OnRoad(lane+transform.forward*6f)&&CityRoadGeometry.OnRoad(lane+transform.forward*16f)&&CityRoadGeometry.OnRoad(lane+transform.forward*28f);
+                    if(asphalt&&Clear(lane,transform.forward,stoppedAtStop?35f:profile.ignoresRules?60f:45f,out _) && Clear(lane,-transform.forward,stoppedAtStop?12f:20f,out _)){passing=true;servicePass=stoppedAtStop;passUntil=Time.time+(stoppedAtStop?5f:7f);Say(stoppedAtStop?"Overtaking a kombi loading at the stop":"Passing slow traffic in a clear same-direction lane");}
                 }
-                if(passing && (Time.time>passUntil||(!road.allowPassing&&!servicePass)||junction!=null))
+                if(passing && (Time.time>passUntil||(!road.allowPassing&&!servicePass&&!profile.ignoresRules)||junction!=null))
                 {
                     Vector3 lane=origin-transform.right*3.1f;
                     if(Clear(lane,transform.forward,12f,out _)&&Clear(lane,-transform.forward,12f,out _)){passing=false;servicePass=false;nextPass=Time.time+3;}
@@ -374,7 +456,7 @@ namespace KombiShift2.Traffic
             }
             // Stuck recovery: a rival that has not moved for a while (and is not simply waiting out a red
             // light) squeezes through slowly, the way a kombi driver would, instead of freezing forever.
-            bool redLight = junction != null && junction.signalised && !junction.SignalAllows(transform.forward);
+            bool redLight = junction != null && junction.signalised && !junction.SignalAllows(transform.forward) && !profile.ignoresRules;
             waitingAtRed = redLight;
             queued = !clear && obstacle.rigidbody != null;
             // Aggressive kombis lose patience at a red light after 10 s and edge through; others wait out the cycle.
@@ -393,21 +475,27 @@ namespace KombiShift2.Traffic
                 desiredSpeed=Mathf.Min(desiredSpeed,safeSpeed);
             }
             if(junction!=cityStop){cityStop=junction;cityStopCompleted=false;cityStoppedAt=0;junctionWaitStart=0f;}
-            if(junction!=null && !forcing)
+            if(junction!=null && !forcing && !profile.ignoresRules)
             {
                 bool occasionalRollingStop=profile.personality==RivalPersonality.Aggressive&&Mathf.RoundToInt(Mathf.Abs(junction.transform.position.x+junction.transform.position.z))%7==0;
                 bool stopRequired=junction.RequiresStop(transform.forward)&&!occasionalRollingStop;
                 if(stopRequired&&!cityStopCompleted)
                 {
                     if(actualSpeed<.3f){if(cityStoppedAt==0)cityStoppedAt=Time.time;cityStopCompleted=Time.time-cityStoppedAt>.4f;}
-                    desiredSpeed=0;
                 }
                 bool mayEnter=junction.MayEnter(body,transform.forward,point+transform.forward*12f);
                 // Aggressive kombis do not wait for a fully empty junction on green: after 2 s they push in.
                 if(!mayEnter&&profile.personality==RivalPersonality.Aggressive&&junction.SignalAllows(transform.forward))
                 {if(junctionWaitStart==0f)junctionWaitStart=Time.time;mayEnter=Time.time-junctionWaitStart>2f;}
                 else if(mayEnter)junctionWaitStart=0f;
-                if(stopRequired&&!cityStopCompleted || !mayEnter)desiredSpeed=0;
+                // Hold at the painted stop line, not wherever the look-ahead point first touched the junction.
+                if(stopRequired&&!cityStopCompleted || !mayEnter)
+                {
+                    Vector3 toJunction=junction.transform.position-transform.position;toJunction.y=0f;
+                    float toLine=toJunction.magnitude-(junction.StopLineDistance(transform.forward)+2.2f);
+                    desiredSpeed=Vector3.Dot(toJunction,transform.forward)>0f&&toLine>.5f?Mathf.Min(desiredSpeed,Mathf.Sqrt(2f*braking*.6f*toLine),6f):0f;
+                    if(stopRequired&&!cityStopCompleted&&toLine>.5f)cityStoppedAt=0f;
+                }
             }
             if (!headingHome && blockedTime > 25f && Time.time >= nextEvaluation)
             { target = null; ChooseTarget(); Say("Blocked route: reassessing demand; waiting for clearance"); }
@@ -415,7 +503,7 @@ namespace KombiShift2.Traffic
             {
                 float distance = Vector3.Distance(zone.transform.position, transform.position);
                 if (distance > 25f) continue;
-                if (zone.rule == RoadRule.SpeedLimit || zone.rule == RoadRule.Crossing || zone.rule == RoadRule.Hump) desiredSpeed = Mathf.Min(desiredSpeed, zone.limit / 3.6f * profile.LimitTolerance);
+                if (!profile.ignoresRules && (zone.rule == RoadRule.SpeedLimit || zone.rule == RoadRule.Crossing || zone.rule == RoadRule.Hump)) desiredSpeed = Mathf.Min(desiredSpeed, zone.limit / 3.6f * profile.LimitTolerance);
                 if (zone.rule == RoadRule.NoEntry)
                 {
                     Vector3 toZone = zone.transform.position - transform.position;
@@ -425,6 +513,16 @@ namespace KombiShift2.Traffic
                     if (ahead > 0f && ahead < 14f && lateral <= laneWidth * .5f + halfWidth) desiredSpeed = 0f;
                 }
             }
+            // Flat out is only for straights: brake down to ~50 km/h for the next junction, where the turn is.
+            if (profile.ignoresRules && desiredSpeed > 14f)
+                foreach (var j in CityIntersection.Active)
+                {
+                    if (j == null) continue;
+                    Vector3 to = j.transform.position - transform.position; to.y = 0f;
+                    float ahead = Vector3.Dot(to, transform.forward), gap = to.magnitude - j.radius;
+                    if (ahead <= 0f || gap > 90f) continue;
+                    desiredSpeed = Mathf.Min(desiredSpeed, Mathf.Sqrt(14f * 14f + 2f * braking * .7f * Mathf.Max(0f, gap)));
+                }
             float error = desiredSpeed - actualSpeed;
             for (int i = 0; i < wheels.Length; i++)
             {
@@ -432,6 +530,24 @@ namespace KombiShift2.Traffic
                 wheels[i].motorTorque = desiredSpeed > .1f && error > 0f ? Mathf.Min(error, profile.acceleration) * body.mass * wheels[i].radius / 4f : 0f;
                 wheels[i].brakeTorque = desiredSpeed < .1f || error < -.3f ? profile.braking * body.mass * wheels[i].radius / 4f : 0f;
             }
+        }
+        // Vehicles alongside (within 2.9 m sideways and 5 m along): steer away from them instead of into
+        // them, and ease off when it is the player, so kombis racing side by side never rub and stick.
+        private Vector3 SideClearance(ref float desiredSpeed)
+        {
+            Vector3 push = Vector3.zero;
+            int count = Physics.OverlapSphereNonAlloc(transform.position, 6f, beside, ~0, QueryTriggerInteraction.Ignore);
+            for (int i = 0; i < count; i++)
+            {
+                var other = beside[i].attachedRigidbody;
+                if (other == null || other == body || other.transform.IsChildOf(transform)) continue;
+                Vector3 local = transform.InverseTransformPoint(other.worldCenterOfMass);
+                if (Mathf.Abs(local.z) > 5f || Mathf.Abs(local.x) > 2.9f || Mathf.Abs(local.x) < .2f) continue;
+                float overlap = 2.9f - Mathf.Abs(local.x);
+                push -= transform.right * Mathf.Sign(local.x) * overlap * 2.5f;
+                if (other == PlayerBody && local.z > -1f) desiredSpeed = Mathf.Min(desiredSpeed, Mathf.Max(3f, other.linearVelocity.magnitude - 1f));
+            }
+            return Vector3.ClampMagnitude(push, 5f);
         }
         private void Brake() { progressAt = Time.time; lastMovedAt = Time.time; if (wheels == null) return; foreach (var wheel in wheels) { wheel.motorTorque = 0f; wheel.brakeTorque = 4000f; } }
         private void OnDisable() { if (target != null) target.Release(transform); Brake(); }

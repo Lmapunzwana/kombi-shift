@@ -96,15 +96,30 @@ public static class KombiCityInfrastructureUpgrade
             {
                 var candidates=network.Nodes.Where(n=>n.component==0&&!n.junction&&n.width>6&&renderer.bounds.Contains(n.position)).OrderBy(n=>n.position.x+n.position.z*7).ToArray();
                 var selected=new List<CityPothole>();
+                // Harare-style damage: more holes, varied sizes, in the wheel tracks of either lane and
+                // sometimes the crown, with small satellite holes clustered around a big one.
+                var random=new System.Random(filter.name.GetHashCode());
+                bool severe=surface.condition==RoadCondition.Severe;int wanted=severe?9:4;
                 foreach(var node in candidates)
                 {
-                    if(selected.Count>=(surface.condition==RoadCondition.Severe?5:2))break;
-                    if(selected.Any(h=>Vector3.Distance(h.centre,node.position)<45f))continue;
+                    if(selected.Count>=wanted)break;
+                    if(selected.Any(h=>Vector3.Distance(h.centre,node.position)<(severe?20f:32f)))continue;
                     if(network.Nodes.Any(n=>n.junction&&Vector3.Distance(n.position,node.position)<18f))continue;
-                    int ni=Array.IndexOf(network.Nodes,node);var next=network.Nodes[node.links[0]].position;
-                    Vector3 forward=(next-node.position).normalized;Vector3 point=node.position-Vector3.Cross(Vector3.up,forward)*1.55f;
+                    var next=network.Nodes[node.links[0]].position;
+                    Vector3 forward=(next-node.position).normalized,right=Vector3.Cross(Vector3.up,forward);
+                    float[] tracks={-2.4f,-1.55f,-.7f,0f,.7f,1.55f,2.4f};
+                    float lateral=Mathf.Clamp(tracks[random.Next(tracks.Length)],-node.width*.5f+.9f,node.width*.5f-.9f);
+                    Vector3 point=node.position+right*lateral+forward*(float)(random.NextDouble()*4-2);
                     if(!Physics.Raycast(point+Vector3.up*.5f,Vector3.down,out var hit,2f,~0,QueryTriggerInteraction.Ignore)||hit.collider.gameObject!=filter.gameObject)continue;
-                    selected.Add(new CityPothole{centre=hit.point,forward=forward,radius=surface.condition==RoadCondition.Severe?1.1f:.8f,depth=surface.condition==RoadCondition.Severe?.18f:.09f});
+                    float size=(float)random.NextDouble();
+                    float radius=severe?Mathf.Lerp(.6f,1.3f,size):Mathf.Lerp(.4f,.85f,size),depth=severe?Mathf.Lerp(.1f,.2f,size):Mathf.Lerp(.05f,.1f,size);
+                    selected.Add(new CityPothole{centre=hit.point,forward=forward,radius=radius,depth=depth,seed=1f+(float)random.NextDouble()*99f,water=severe&&size>.55f,broken=true});
+                    if(severe&&size>.6f&&selected.Count<wanted)
+                    {
+                        Vector3 offset=forward*(radius+.7f+(float)random.NextDouble())+right*(float)(random.NextDouble()-.5);
+                        if(Physics.Raycast(hit.point+offset+Vector3.up*.5f,Vector3.down,out var satellite,2f,~0,QueryTriggerInteraction.Ignore)&&satellite.collider.gameObject==filter.gameObject)
+                            selected.Add(new CityPothole{centre=satellite.point,forward=forward,radius=radius*.45f,depth=depth*.6f,seed=1f+(float)random.NextDouble()*99f,broken=true});
+                    }
                 }
                 surface.potholes=selected.ToArray();
             }
@@ -170,9 +185,10 @@ public static class KombiCityInfrastructureUpgrade
                     foreach(var polygon in polygons)
                     {
                         var bounds=new Bounds(polygon[0],Vector3.zero);foreach(var p in polygon)bounds.Encapsulate(p);
-                        if(!bounds.Intersects(new Bounds(hole.centre,new Vector3(hole.radius*2,.8f,hole.radius*2)))){remaining.Add(polygon);continue;}
+                        float reach=hole.radius*1.32f;
+                        if(!bounds.Intersects(new Bounds(hole.centre,new Vector3(reach*2,.8f,reach*2)))){remaining.Add(polygon);continue;}
                         var inside=polygon;
-                        foreach(var plane in new[]{new Vector4(1,0,0,-hole.centre.x+hole.radius),new Vector4(-1,0,0,hole.centre.x+hole.radius),new Vector4(0,0,1,-hole.centre.z+hole.radius),new Vector4(0,0,-1,hole.centre.z+hole.radius)})
+                        foreach(var plane in new[]{new Vector4(1,0,0,-hole.centre.x+reach),new Vector4(-1,0,0,hole.centre.x+reach),new Vector4(0,0,1,-hole.centre.z+reach),new Vector4(0,0,-1,hole.centre.z+reach)})
                         {if(inside.Count<3)break;var outside=Clip(inside,-plane);if(outside.Count>=3)remaining.Add(outside);inside=Clip(inside,plane);}
                         if(inside.Count>=3)for(int t=1;t<inside.Count-1;t++)Subdivide(inside[0],inside[t],inside[t+1],hole,remaining,0);
                     }
@@ -194,7 +210,7 @@ public static class KombiCityInfrastructureUpgrade
     }
     static void Subdivide(Vector3 a,Vector3 b,Vector3 c,CityPothole hole,List<List<Vector3>> output,int level)
     {
-        if(level<5&&Mathf.Max(Vector3.Distance(a,b),Mathf.Max(Vector3.Distance(b,c),Vector3.Distance(c,a)))>.4f)
+        if(level<7&&Mathf.Max(Vector3.Distance(a,b),Mathf.Max(Vector3.Distance(b,c),Vector3.Distance(c,a)))>.14f)
         {Vector3 ab=(a+b)*.5f,bc=(b+c)*.5f,ca=(c+a)*.5f;Subdivide(a,ab,ca,hole,output,level+1);Subdivide(ab,b,bc,hole,output,level+1);Subdivide(ca,bc,c,hole,output,level+1);Subdivide(ab,bc,ca,hole,output,level+1);return;}
         Vector3 Lower(Vector3 p)=>p-Vector3.up*hole.Depression(p);
         output.Add(new List<Vector3>{Lower(a),Lower(b),Lower(c)});
@@ -228,7 +244,7 @@ public static class KombiCityInfrastructureUpgrade
         if(lampMaterial==null){lampMaterial=new Material(Shader.Find("Standard"));lampMaterial.EnableKeyword("_EMISSION");AssetDatabase.CreateAsset(lampMaterial,Generated+"/TrafficLamp.mat");}
         foreach(var record in document.junctions)
         {
-            var go=new GameObject(record.id+" — "+record.type+" — "+record.control);go.transform.SetParent(group,false);go.transform.position=record.centre;
+            var go=new GameObject(record.id+" - "+record.type+" - "+record.control);go.transform.SetParent(group,false);go.transform.position=record.centre;
             var intersection=go.AddComponent<CityIntersection>();intersection.junctionId=record.id;intersection.junctionType=record.type;intersection.control=record.control;intersection.nodeIds=record.nodeIds??Array.Empty<int>();
             intersection.signalised=record.control=="Signalised";intersection.roundabout=record.control=="RoundaboutYield";intersection.radius=record.radius;
             var arms=record.arms??Array.Empty<ArmRecord>();intersection.stopControlled=arms.Any(a=>a.control=="Stop");
@@ -327,7 +343,7 @@ public static class KombiCityInfrastructureUpgrade
                 if(road==null&&(renderer==null||!renderer.sharedMaterials.Any(m=>m!=null&&(m.name.Contains("Asphalt")||m.shader.name=="Kombi Shift/Road Surface"))))continue;
                 highest=Mathf.Max(highest,hit.point.y);
             }
-            projected=new Vector3(point.x,highest+.025f,point.z);return !float.IsNegativeInfinity(highest);
+            projected=new Vector3(point.x,highest+.012f,point.z);return !float.IsNegativeInfinity(highest);
         }
         bool GroundRoadside(Vector3 point,out Vector3 projected)
         {
@@ -347,6 +363,14 @@ public static class KombiCityInfrastructureUpgrade
             projected=new Vector3(point.x,highest+.035f,point.z);return !float.IsNegativeInfinity(highest);
         }
         void Strip(Vector3 a,Vector3 b,float width,List<Vector3> vertices,List<int> triangles)
+        {
+            // Paint in pieces of at most 1 m, each grounded at its corners, so lines hug cambered and
+            // uneven asphalt instead of floating or sinking between distant graph nodes.
+            float span=Vector3.Distance(new Vector3(a.x,0,a.z),new Vector3(b.x,0,b.z));
+            if(span>1f){int pieces=Mathf.CeilToInt(span);for(int k=0;k<pieces;k++)Piece(Vector3.Lerp(a,b,k/(float)pieces),Vector3.Lerp(a,b,(k+1)/(float)pieces),width,vertices,triangles);return;}
+            Piece(a,b,width,vertices,triangles);
+        }
+        void Piece(Vector3 a,Vector3 b,float width,List<Vector3> vertices,List<int> triangles)
         {
             Vector3 direction=b-a;direction.y=0f;if(direction.sqrMagnitude<.01f)return;
             Vector3 right=Vector3.Cross(Vector3.up,direction.normalized)*width*.5f;
@@ -440,24 +464,47 @@ public static class KombiCityInfrastructureUpgrade
             foreach(int next in adjacency[i])if(!consumed.Contains(EdgeKey(i,next)))Trace(i,next);
         for(int i=0;i<adjacency.Length;i++)foreach(int next in adjacency[i])
             if(!consumed.Contains(EdgeKey(i,next)))Trace(i,next);
+        // SADC road markings (as used in Zimbabwe): yellow edge lines, white centre and lane lines.
+        // The broken centre line becomes a solid no-overtaking line on the approach to every junction.
+        var junctionCentres=Object.FindObjectsByType<CityIntersection>().Select(j=>(centre:j.transform.position,reach:j.radius+22f)).ToArray();
+        bool NearJunction(Vector3 point)=>junctionCentres.Any(j=>Vector3.Distance(new Vector3(point.x,0,point.z),new Vector3(j.centre.x,0,j.centre.z))<j.reach);
+        void CentreLine(Vector3[] points,float width,List<Vector3> vertices,List<int> triangles)
+        {
+            const float dashLength=3f,period=9f;
+            float distance=0f;
+            for(int i=1;i<points.Length;i++)
+            {
+                Vector3 direction=points[i]-points[i-1];direction.y=0f;float length=direction.magnitude;if(length<.1f)continue;
+                float segmentEnd=distance+length;
+                for(float dash=Mathf.Floor(distance/period)*period;dash<segmentEnd;dash+=period)
+                {
+                    Vector3 middle=Vector3.Lerp(points[i-1],points[i],Mathf.Clamp01((dash+period*.5f-distance)/length));
+                    float end=NearJunction(middle)?dash+period:dash+dashLength;
+                    float from=Mathf.Max(distance,dash),to=Mathf.Min(segmentEnd,end);
+                    if(to-from<.25f)continue;
+                    Strip(Vector3.Lerp(points[i-1],points[i],(from-distance)/length),Vector3.Lerp(points[i-1],points[i],(to-distance)/length),width,vertices,triangles);
+                }
+                distance=segmentEnd;
+            }
+        }
         foreach(var chain in chains)
         {
             var points=chain.Select(i=>network.Nodes[i].position).ToArray();
             float roadWidth=network.Nodes[chain[0]].width;
             bool passing=roadWidth>=13f&&chain.All(i=>network.Nodes[i].allowPassing);
-            RoadLine(points,roadWidth*.5f-.25f,.12f,whiteVertices,whiteTriangles);
-            RoadLine(points,-roadWidth*.5f+.25f,.12f,whiteVertices,whiteTriangles);
+            RoadLine(points,roadWidth*.5f-.22f,.1f,yellowVertices,yellowTriangles);
+            RoadLine(points,-roadWidth*.5f+.22f,.1f,yellowVertices,yellowTriangles);
             if(roadWidth>=13f)
             {
-                RoadLine(points,.16f,.14f,yellowVertices,yellowTriangles);
-                RoadLine(points,-.16f,.14f,yellowVertices,yellowTriangles);
+                RoadLine(points,.12f,.1f,whiteVertices,whiteTriangles);
+                RoadLine(points,-.12f,.1f,whiteVertices,whiteTriangles);
                 if(passing)
                 {
-                    DashedRoadLine(points,3.1f,.12f,whiteVertices,whiteTriangles);
-                    DashedRoadLine(points,-3.1f,.12f,whiteVertices,whiteTriangles);
+                    DashedRoadLine(points,3.1f,.1f,whiteVertices,whiteTriangles);
+                    DashedRoadLine(points,-3.1f,.1f,whiteVertices,whiteTriangles);
                 }
             }
-            else RoadLine(points,0f,.14f,yellowVertices,yellowTriangles);
+            else CentreLine(points,.1f,whiteVertices,whiteTriangles);
         }
         foreach(var junction in Object.FindObjectsByType<CityIntersection>())
         {
@@ -470,6 +517,12 @@ public static class KombiCityInfrastructureUpgrade
                 {
                     Vector3 stop=arm.approachPoint+outward*(arm.control=="Signal"?2f:1.5f);
                     Strip(stop+left*.2f,stop+left*(roadWidth*.5f-.25f),.35f,whiteVertices,whiteTriangles);
+                }
+                if(arm.control=="GiveWay")
+                {
+                    // Broken give-way line across the approach lane.
+                    Vector3 yieldLine=arm.approachPoint+outward*1.5f;
+                    for(float d=.3f;d<roadWidth*.5f-.5f;d+=1.2f)Strip(yieldLine+left*d,yieldLine+left*Mathf.Min(d+.6f,roadWidth*.5f-.25f),.3f,whiteVertices,whiteTriangles);
                 }
                 if(arm.control=="Signal")
                 {
@@ -493,6 +546,8 @@ public static class KombiCityInfrastructureUpgrade
         whiteObject.GetComponent<MeshFilter>().sharedMesh=whiteMesh;whiteObject.GetComponent<MeshRenderer>().sharedMaterial=white;
         var yellowObject=new GameObject("Roadway yellow markings",typeof(MeshFilter),typeof(MeshRenderer));yellowObject.transform.SetParent(group,false);
         yellowObject.GetComponent<MeshFilter>().sharedMesh=yellowMesh;yellowObject.GetComponent<MeshRenderer>().sharedMaterial=yellow;
+        // Marks the SADC scheme so the runtime shows white paint (older saved markings keep only the yellow lines).
+        new GameObject("SADC marking scheme").transform.SetParent(group,false);
         var guideObject=new GameObject("Roadside traffic guide mesh",typeof(MeshFilter),typeof(MeshRenderer));guideObject.transform.SetParent(group,false);
         guideObject.GetComponent<MeshFilter>().sharedMesh=guideMesh;guideObject.GetComponent<MeshRenderer>().sharedMaterial=yellow;
     }

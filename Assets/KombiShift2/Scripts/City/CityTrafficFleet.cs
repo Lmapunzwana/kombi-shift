@@ -84,8 +84,15 @@ namespace KombiShift2.City
                 int nearby=Physics.OverlapSphereNonAlloc(point,8f,spawnHits,~0,QueryTriggerInteraction.Ignore);bool occupied=false;
                 for(int hit=0;hit<nearby;hit++)if(spawnHits[hit].attachedRigidbody!=null&&(spawnHits[hit].attachedRigidbody.GetComponent<CityTrafficAgent>()!=null||spawnHits[hit].attachedRigidbody.CompareTag("Player"))){occupied=true;break;}
                 if(occupied)continue;
-                var camera=Camera.main;
-                if(camera!=null){var viewport=camera.WorldToViewportPoint(point);if(viewport.z>0&&viewport.x>-.1f&&viewport.x<1.1f&&viewport.y>-.1f&&viewport.y<1.1f)continue;}
+                // Never pop a car into view: check the main camera and the rear-view mirror.
+                bool seen=false;
+                foreach(var camera in Camera.allCameras)
+                {
+                    if(camera==null||camera.cameraType!=CameraType.Game)continue;
+                    var viewport=camera.WorldToViewportPoint(point);
+                    if(viewport.z>0&&viewport.z<camera.farClipPlane&&viewport.x>-.1f&&viewport.x<1.1f&&viewport.y>-.1f&&viewport.y<1.1f){seen=true;break;}
+                }
+                if(seen)continue;
                 agent.transform.SetPositionAndRotation(point+Vector3.up*.12f,Quaternion.LookRotation(forward));
                 agent.gameObject.SetActive(true);var body=agent.GetComponent<Rigidbody>();body.isKinematic=false;body.position=agent.transform.position;body.rotation=agent.transform.rotation;body.linearVelocity=Vector3.zero;body.angularVelocity=Vector3.zero;
                 agent.Initialise(graph,start,end,path);return;

@@ -431,7 +431,7 @@ public static class JunctionClassifier
     static string BuildAudit(Node[] nodes, int[] componentNodes, int[] candidates, List<JunctionRecord> records, List<AsymmetricLink> asymmetric, ClassifierSettings settings)
     {
         var text = new StringBuilder();
-        text.AppendLine("KOMBI SHIFT 2 — CITY JUNCTION CLASSIFICATION AUDIT");
+        text.AppendLine("KOMBI SHIFT 2 - CITY JUNCTION CLASSIFICATION AUDIT");
         text.AppendLine("Generated UTC: " + DateTime.UtcNow.ToString("o", CultureInfo.InvariantCulture));
         text.AppendLine("Source: " + NetworkPath + "; component: 0");
         text.AppendLine($"Component nodes: {componentNodes.Length}; candidate junction/roundabout nodes: {candidates.Length}; clustered junctions: {records.Count}");

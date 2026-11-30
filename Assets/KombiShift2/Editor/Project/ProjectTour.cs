@@ -12,7 +12,7 @@ public sealed class KombiProjectTour : EditorWindow
     }
     void OnGUI()
     {
-        GUILayout.Label("KOMBI SHIFT — PROJECT TOUR", EditorStyles.boldLabel);
+        GUILayout.Label("KOMBI SHIFT - PROJECT TOUR", EditorStyles.boldLabel);
         EditorGUILayout.HelpBox("Start at Scenes, then follow the folders below. Select a folder to highlight it in the Project panel. Stop Play mode before editing.", MessageType.Info);
         EditorGUILayout.BeginHorizontal();
         if (GUILayout.Button("Open menu")) KombiProjectWorkbench.Open();

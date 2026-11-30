@@ -71,9 +71,9 @@ public static class KombiExpansionValidation
         station.Configure(new[] { person }, stationGo.transform, Array.Empty<Transform>(), false);
         var a = new GameObject("A"); var b = new GameObject("B");
         Check("first physical reservation succeeds", station.TryReserve(a.transform));
-        Check("competing reservation rejected", !station.TryReserve(b.transform));
-        station.Release(b.transform); Check("other owner cannot release", station.Reserved);
-        station.Release(a.transform); Check("owner releases reservation", !station.Reserved);
+        Check("second kombi in the same bay may also load", station.TryReserve(b.transform));
+        station.Release(b.transform); Check("other owner cannot release", station.LoadingBy(a.transform));
+        station.Release(a.transform); Check("owner releases reservation", !station.LoadingBy(a.transform));
         b.transform.position = Vector3.forward * 20f; Check("distant reservation rejected", !station.TryReserve(b.transform));
         foreach (var item in new[] { a, b, passengerGo, stationGo }) UnityEngine.Object.DestroyImmediate(item);
         Check("stage escalation", KombiChallenge.RivalSpeed(KombiStage.RushHour) > KombiChallenge.RivalSpeed(KombiStage.Morning) && KombiChallenge.Seconds(KombiStage.RushHour) < KombiChallenge.Seconds(KombiStage.Morning));

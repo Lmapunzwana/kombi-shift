@@ -6,6 +6,17 @@ using UnityEngine;
 public static class KombiCityInfrastructureBuild
 {
     public static void Linux()=>Build(BuildTarget.StandaloneLinux64,"Linux/KombiShift2.x86_64");
+    // For demos: a built game uses far less memory than the Editor and loads much faster. Run it with
+    // Run_Kombi_Shift.sh (Desktop/kombi-shift) once the build finishes.
+    [MenuItem("Kombi Shift/Build Game For Presentation (Linux)")]
+    static void BuildForPresentation()
+    {
+        if(EditorApplication.isPlaying){Debug.LogWarning("Stop Play mode before building.");return;}
+        Linux();
+        string folder=Path.GetFullPath(Path.Combine(Application.dataPath,"../../Builds/CityInfrastructure2026/Linux"));
+        Debug.Log("KOMBI_BUILD finished: "+folder+"  (start it with Run_Kombi_Shift.sh)");
+        EditorUtility.RevealInFinder(folder);
+    }
     public static void Web()=>Build(BuildTarget.WebGL,"Web");
     static void Build(BuildTarget target,string output)
     {

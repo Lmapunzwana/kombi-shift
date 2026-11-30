@@ -4,9 +4,17 @@
 
 The current assessed project is this folder. Use Unity **6000.6.2f1** and open `Assets/KombiShift2/Scenes/KombiMainMenu.unity`, or choose **Kombi Shift > Play Main Menu**.
 
-Choose **Trip Market**, select one of nine fictional routes and **Morning Shift** or **Rush Hour**, then choose **Start Trip**. Routes use the preserved city, left-side stops, individual destinations and physical rival/civilian traffic. Fares and demand depend on the selected route and stage. Direct driving-scene entry without a selection retains the older seven-stop scenario.
+Choose **Trip Market**, pick a route from where your kombi is parked, then choose **Start Trip**. The CBD rank sits downtown and nine suburbs keep their real bearings and relative distances from Africa Unity Square (OpenStreetMap), scaled to the preserved city. Routes are hub-and-spoke across 23 suburbs: CBD to suburb, suburb back to the CBD, a hop to a neighbouring suburb (for example Glen View is reached from the CBD, from Highfield or from Glen Norah), or a through-route such as CBD → Glen View via Highfield. Distances and fares are real Harare values (about US$1–2, more at peak).
 
-WASD/arrows drive, Space parking brake, S holds to reverse, RMB orbit, wheel zoom, C camera, L lights, V wipers, Q left indicator, E right indicator, X cancel indicators, Escape pause, R restart. Stop below 2 km/h at the active stop and hold Space; boarding is automatic. Deliver passengers at their requested stops and the selected terminal. Fares are credited after alighting; the HUD separates earnings, fines and repairs. T repairs at stops.
+**Daily Target career:** each day you owe the kombi owner US$50 and pay for diesel from your takings; the rest is your pay. A day runs 05:30–20:00 and the clock decides peak or off-peak and which way commuters flow. Five named AI crews work the same routes; the two on your road race you for your next queue, and the weekly **Standings** rank everyone by take-home. Each route keeps a local top-10 of your best runs. **End Day** hands over to the owner. Direct driving-scene entry without a selection retains the older seven-stop scenario.
+
+WASD/arrows drive, Space parking brake, S holds to reverse, RMB orbit, wheel zoom, C camera, L lights, V wipers, Q left indicator, E right indicator, X cancel indicators, B look back, Z hazards, H horn, F rear-view mirror, Backspace reset onto the road (−10 s), U HUD detail, Enter end a trip early at the terminal, Escape pause, R restart (from the pause or result screen). Stop below 2 km/h at the active stop and hold Space; boarding is automatic. Deliver passengers at their requested stops and the selected terminal. Fares are credited after alighting; the HUD separates earnings, fines and repairs. T repairs at stops.
+
+**Gamepad:** RT throttle, LT brake/reverse, left stick steer, A handbrake/board, B look back, X repair, Y end trip / restart, View camera, Menu pause, LB/RB indicators, d-pad up lights, right wipers, left cancel indicators, down reset, right stick look, left-stick click horn, right-stick click HUD detail. Menus: d-pad, A select, B back; in the Trip Market Y shows standings and X twice ends the day.
+
+An on-screen control panel (right side) offers indicators, hazards, lights, wipers, horn, mirror, reset and repair by mouse or touch, and a rear-view mirror runs across the top of the screen.
+
+Settings cover master and music volume, sensitivity, chase distance, HUD size (scales up on 1440p/4K), quality, fullscreen and VSync. Passenger happiness builds a reputation that grows or shrinks your queues; destinations vary per rider.
 
 Start with `Docs/Assessment/LEARN_AND_DEFEND.md` for explanations and live-change practice, `Docs/Assessment/CURRENT_DESIGN.md` for the current GDD/report, and `Docs/PROJECT_GUIDE.md` for file navigation. `Docs/Validation/Assessment` contains new staged integration and traffic-query measurements. Historical validation remains separately labelled.
 

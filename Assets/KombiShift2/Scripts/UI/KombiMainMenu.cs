@@ -11,11 +11,11 @@ namespace KombiShift2.UI
         Texture2D pixel;Font displayFont,bodyFont;
         GUIStyle logo,section,body,cardTitle,cardDetail,tiny;
         AudioSource audioSource;AudioClip hoverClip,clickClip;
-        readonly float[] highlights=new float[3];
-        int selected=-1;Vector3 lastMouse;float enterTime,transition,volume,sensitivity,cameraDistance;
+        readonly float[] highlights=new float[4];
+        int selected=-1;Vector3 lastMouse;float enterTime,transition,volume,sensitivity,cameraDistance,musicVolume,hudScale;
         KombiTripMarket market;
         bool settings,controls,starting;int lastSound=-1;
-        readonly string[] titles={"TRIP MARKET","HOW TO PLAY","SETTINGS"};
+        readonly string[] titles={"PLAY","HOW TO PLAY","SETTINGS","QUIT"};
         readonly string[] details={"CHOOSE A CITY ROUTE","KEYBOARD + MOUSE","AUDIO + CAMERA"};
         public int SelectedItem=>selected;
         public bool Starting=>starting;
@@ -27,6 +27,19 @@ namespace KombiShift2.UI
         public static Rect CardRect(int index,float width)=>new(58+index*320,H-226,304,112);
 
         public static bool OpenMarketOnLoad;
+        float loadProgress;
+        // One relevant tip per load, about the rules that decide a win.
+        static readonly string[] Tips={
+            "The first kombi at the rank loads first. Race for it from the start line.",
+            "Every pickup adds 3 seconds to the clock and every drop-off adds 8. Keep moving.",
+            "Stop in the kerb lane inside the bay, below 2 km/h, to load or drop passengers.",
+            "A rival loading at the stop? Pull up beside it: you can load double-parked.",
+            "Leaving people at the stops costs stars. Clear every queue for 2 or 3 stars.",
+            "Win a route to unlock the next one. A loss replays the same route.",
+            "Listen for the bell: a passenger wants the next stop.",
+            "Slow down for potholes: deep ones damage the kombi, and a written-off kombi loses the trip.",
+            "Press F for the rear-view mirror, Z for hazards and H for the horn."};
+        float shownProgress;int tipIndex;
         void Start(){if(!OpenMarketOnLoad)return;OpenMarketOnLoad=false;Activate(0);}
         void Awake()
         {
@@ -37,19 +50,18 @@ namespace KombiShift2.UI
             audioSource=gameObject.AddComponent<AudioSource>();audioSource.spatialBlend=0;audioSource.playOnAwake=false;
             hoverClip=Sound("Menu focus",720f,.045f);clickClip=Sound("Menu select",300f,.11f);
             volume=PlayerPrefs.GetFloat("KombiShift.MasterVolume",.8f);AudioListener.volume=volume;
-            sensitivity=PlayerPrefs.GetFloat("Kombi.CameraSensitivity",1.6f);cameraDistance=PlayerPrefs.GetFloat("Kombi.CameraDistance",7.6f);selected=0;
+            musicVolume=PlayerPrefs.GetFloat("KombiShift.MusicVolume",.8f);hudScale=KombiHudScale.User;sensitivity=PlayerPrefs.GetFloat("Kombi.CameraSensitivity",1.6f);cameraDistance=PlayerPrefs.GetFloat("Kombi.CameraDistance",7.6f);selected=0;
         }
         void Update()
         {
             float step=Time.unscaledDeltaTime;
-            for(int i=0;i<3;i++)highlights[i]=Mathf.MoveTowards(highlights[i],selected==i&&!settings&&!controls?1:0,step*7f);
+            for(int i=0;i<4;i++)highlights[i]=Mathf.MoveTowards(highlights[i],selected==i&&!settings&&!controls?1:0,step*7f);
             if(starting || (market!=null&&market.IsOpen))return;
-            if(Input.GetKeyDown(KeyCode.Escape)){settings=controls=false;return;}
+            if(KombiInput.BackPressed){if(settings)SaveSettings();settings=controls=false;return;}
             if(settings||controls)return;
-            if(Input.GetKeyDown(KeyCode.F2)) KombiChallenge.Selected = KombiChallenge.Selected == KombiStage.Morning ? KombiStage.RushHour : KombiStage.Morning;
-            if(Input.GetKeyDown(KeyCode.RightArrow)||Input.GetKeyDown(KeyCode.Tab)||Input.GetKeyDown(KeyCode.DownArrow))Focus((selected+1)%3);
-            if(Input.GetKeyDown(KeyCode.LeftArrow)||Input.GetKeyDown(KeyCode.UpArrow))Focus((selected+2+3)%3);
-            if(Input.GetKeyDown(KeyCode.Return))Activate(selected<0?0:selected);
+            int move=KombiInput.NavigateHorizontal+KombiInput.NavigateVertical;
+            if(move>0)Focus((Mathf.Max(0,selected)+1)%4);else if(move<0)Focus((Mathf.Max(0,selected)+3)%4);
+            if(KombiInput.ConfirmPressed)Activate(selected<0?0:selected);
         }
         public void Focus(int index)
         {
@@ -65,69 +77,58 @@ namespace KombiShift2.UI
                 market.Open();
             }
             else if(index==1)controls=true;
-            else settings=true;
+            else if(index==2)settings=true;
+            else Quit();
         }
         IEnumerator StartShift()
         {
-            starting=true;transition=1f;
+            starting=true;transition=1f;tipIndex=Random.Range(0,Tips.Length);shownProgress=0f;
             KombiShift2.Gameplay.KombiShiftGameDirector.LoadRequestedAt=Time.realtimeSinceStartup;
+            // Load at full speed behind the loading screen (Unity's default background priority only gives
+            // scene setup a few milliseconds per frame, which made loading take most of a minute).
+            Application.backgroundLoadingPriority=ThreadPriority.High;
             var load=SceneManager.LoadSceneAsync("KombiShift_FirstShift");
-            while(!load.isDone)yield return null;
+            // Steady progress: the shown bar eases towards the real value instead of jumping.
+            while(!load.isDone){loadProgress=Mathf.Clamp01(load.progress/.9f);shownProgress=Mathf.MoveTowards(shownProgress,loadProgress,Time.unscaledDeltaTime*.6f);yield return null;}
         }
+        // Main menu: the title, one line, and a plain vertical list over the live kombi. Nothing else.
         void OnGUI()
         {
             if(market!=null&&market.IsOpen)return;
-            Styles();float scale=Mathf.Min(Screen.width/1280f,Screen.height/H);
-            float w=Screen.width/scale,h=Screen.height/scale;
-            var previous=GUI.matrix;GUI.matrix=Matrix4x4.Scale(Vector3.one*scale);GUI.color=Color.white;
-            float appear=Mathf.Clamp01((Time.unscaledTime-enterTime)*1.8f);
-            // Sparse race-menu framing leaves the live vehicle visible.
-            Fill(new Rect(0,0,w,6),new Color(.92f,.63f,.18f));
-            Fill(new Rect(0,6,w,88),new Color(.025f,.038f,.044f,.83f));
-            Text(new Rect(58,28,350,30),"K / S     HARARE, ZIMBABWE",section,new Color(.9f,.91f,.84f));
-            Text(new Rect(w-390,28,330,30),KombiChallenge.Name(KombiChallenge.Selected),section,new Color(.93f,.67f,.26f));
-            Text(new Rect(54,116+(1-appear)*20,600,132),"KOMBI",logo,new Color(.95f,.96f,.91f,appear));
-            Text(new Rect(54,218+(1-appear)*20,600,132),"SHIFT",logo,new Color(.95f,.66f,.22f,appear));
-            Fill(new Rect(60,372,48,4),new Color(.95f,.66f,.22f));
-            Text(new Rect(60,397,440,40),"BE FIRST AT THE RANK.",section,Color.white);
-            Text(new Rect(60,442,400,60),"Pick up the passengers. Outrun your rivals.\nBring the fares home.",body,new Color(.74f,.81f,.81f));
-            Text(new Rect(w-390,115,330,30),"TOYOTA HIACE  /  COMMUTER",tiny,new Color(.82f,.86f,.85f));
-            Text(new Rect(w-390,150,330,36),"CITY  /  ROUTES",section,Color.white);
-            float rowY=h-226;
-            if(!starting&&!settings&&!controls)
+            Styles();
+            var previous=KombiUI.Begin(out float w,out float h);
+            if(starting){DrawLoading(w,h);GUI.matrix=previous;return;}
+            // A soft dark band on the left keeps the text readable over the scene.
+            KombiUI.Fill(new Rect(0,0,560,h),new Color(.01f,.018f,.022f,.62f));
+            Text(new Rect(64,70,600,132),"KOMBI",logo,KombiUI.Chalk);
+            Text(new Rect(64,172,600,132),"SHIFT",logo,KombiUI.Amber);
+            Text(new Rect(70,318,440,32),"Be first at the rank.",section,new Color(1f,1f,1f,.8f));
+            if(!settings&&!controls)
             {
-                Rect stageButton = new Rect(60,rowY-68,620,42);
-                if(GUI.Button(stageButton, "F2 / CHANGE STAGE: " + KombiChallenge.Name(KombiChallenge.Selected), section))
-                    KombiChallenge.Selected = KombiChallenge.Selected == KombiStage.Morning ? KombiStage.RushHour : KombiStage.Morning;
-                Text(new Rect(60,rowY-105,750,30), $"{KombiChallenge.Seconds(KombiChallenge.Selected)/60:0} MIN   /   DELIVER {KombiChallenge.MinimumPassengers(KombiChallenge.Selected)}+   /   BEST ${KombiChallenge.Best(KombiChallenge.Selected)}", tiny, Color.white);
-            }
-            bool pointerMoved=(Input.mousePosition-lastMouse).sqrMagnitude>.1f;lastMouse=Input.mousePosition;
-            if(!settings&&!controls&&!starting)
-            {
-                int over=-1;
-                for(int i=0;i<3;i++)
+                bool pointerMoved=(Input.mousePosition-lastMouse).sqrMagnitude>.1f;lastMouse=Input.mousePosition;
+                for(int i=0;i<4;i++)
                 {
-                    Rect rect=CardRect(i,w);rect.y=rowY;
-                    if(rect.Contains(Event.current.mousePosition))over=i;
-                    DrawCard(i,rect);
+                    Rect row=new(48,420+i*64,420,56);
+                    if(pointerMoved&&row.Contains(Event.current.mousePosition))Focus(i);
+                    if(KombiUI.MenuRow(row,titles[i],selected==i)){Focus(i);Activate(i);}
                 }
-                if(pointerMoved&&over>=0)Focus(over);
+                KombiUI.Label(new Rect(70,h-56,600,24),KombiInput.GamepadConnected?"A  SELECT      B  BACK":"ENTER  SELECT      ESC  BACK",KombiUI.Small,KombiUI.Muted);
             }
-            else if(!starting){for(int i=0;i<3;i++){Rect rect=CardRect(i,w);rect.y=rowY;DrawCardBackground(i,rect,.15f);}}
-            Fill(new Rect(0,h-72,w,72),new Color(.02f,.03f,.036f,.95f));
-            Text(new Rect(58,h-55,850,30),"ENTER  SELECT      /      ARROWS  NAVIGATE      /      ESC  BACK",tiny,new Color(.72f,.79f,.79f));
-            Rect exit=new Rect(w-160,h-55,100,30);
-            GUI.color=exit.Contains(Event.current.mousePosition)?new Color(.95f,.66f,.22f):Color.white;
-            if(!starting&&GUI.Button(exit,"EXIT",tiny))Quit();GUI.color=Color.white;
-            if(settings||controls)Modal(w,h);
-            if(starting)
-            {
-                Fill(new Rect(0,0,w,h),new Color(.015f,.024f,.029f,Mathf.Clamp01(transition)));
-                Text(new Rect(w*.5f-220,h*.5f-36,440,62),"STARTING YOUR SHIFT",cardTitle,Color.white);
-                Fill(new Rect(w*.5f-220,h*.5f+40,440,4),new Color(.2f,.25f,.26f));
-                Fill(new Rect(w*.5f-220,h*.5f+40,440*Mathf.Clamp01(transition),4),new Color(.95f,.66f,.22f));
-            }
+            else Modal(w,h);
             GUI.matrix=previous;GUI.color=Color.white;
+        }
+        // Loading: dark screen, the route in large type, one tip, and a thin steady bar along the bottom.
+        void DrawLoading(float w,float h)
+        {
+            KombiUI.Fill(new Rect(0,0,w,h),new Color(.015f,.024f,.029f,1f));
+            var trip=KombiShift2.City.CityTripSelection.Selected;
+            KombiUI.Label(new Rect(80,h-260,w-160,26),"NEXT TRIP",KombiUI.Heading,KombiUI.Amber);
+            Text(new Rect(76,h-232,w-160,90),trip!=null?trip.Label.ToUpperInvariant():"STARTING YOUR SHIFT",cardTitle,KombiUI.Chalk);
+            KombiUI.Label(new Rect(80,h-150,w-160,30),Tips[tipIndex],KombiUI.Body,KombiUI.Muted);
+            // Scene load is the first 80%; the last 20% is the city setup after the scene opens.
+            float bar=shownProgress*.8f;
+            KombiUI.Bar(new Rect(80,h-80,w-160,3),bar);
+            KombiUI.Label(new Rect(80,h-70,w-160,24),shownProgress<.99f?"LOADING":"PREPARING ROADS AND RIVALS",KombiUI.Small,KombiUI.Muted);
         }
         void DrawCard(int index,Rect rect)
         {
@@ -137,7 +138,7 @@ namespace KombiShift2.UI
             if(hover&&Event.current.type==EventType.MouseDown&&Event.current.button==0){Focus(index);Activate(index);Event.current.Use();}
             Text(new Rect(rect.x+20,rect.y+10,250,20),"0"+(index+1)+"  /  "+(index==0?"DRIVE":index==1?"LEARN":"TUNE"),tiny,Color.Lerp(new Color(.61f,.71f,.72f),new Color(.18f,.20f,.16f),t));
             Text(new Rect(rect.x+18,rect.y+34,270,42),titles[index],cardTitle,Color.Lerp(Color.white,new Color(.05f,.085f,.09f),t));
-            Text(new Rect(rect.x+20,rect.y+82,270,21),(index==0 ? KombiChallenge.Name(KombiChallenge.Selected) : details[index]),cardDetail,Color.Lerp(new Color(.70f,.78f,.79f),new Color(.2f,.25f,.22f),t));
+            Text(new Rect(rect.x+20,rect.y+82,270,21),(index==0 ? KombiChallenge.Name(KombiChallenge.Selected)+"  /  AT "+KombiShift2.City.CityTripSelection.CurrentLocation.ToUpperInvariant() : details[index]),cardDetail,Color.Lerp(new Color(.70f,.78f,.79f),new Color(.2f,.25f,.22f),t));
         }
         void DrawCardBackground(int index,Rect rect,float amount)
         {
@@ -148,26 +149,47 @@ namespace KombiShift2.UI
         void Modal(float w,float h)
         {
             Fill(new Rect(0,0,w,h),new Color(.01f,.02f,.025f,.85f));
-            Rect panel=new(w*.5f-320,h*.5f-236,640,472);Fill(panel,new Color(.04f,.065f,.076f));
+            Rect panel=new(w*.5f-320,h*.5f-290,640,580);Fill(panel,new Color(.04f,.065f,.076f));
             Fill(new Rect(panel.x,panel.y,640,4),new Color(.96f,.66f,.22f));
             Text(new Rect(panel.x+34,panel.y+26,560,54),settings?"SETTINGS":"HOW TO PLAY",cardTitle,Color.white);
             if(settings)
             {
-                Slider(panel,110,"MASTER VOLUME",ref volume,0,1);AudioListener.volume=volume;
-                Slider(panel,208,"MOUSE SENSITIVITY",ref sensitivity,.5f,3f);
-                Slider(panel,306,"CHASE DISTANCE",ref cameraDistance,4.5f,12f);
+                Slider(panel,92,"MASTER VOLUME",ref volume,0,1);AudioListener.volume=volume;
+                Slider(panel,160,"MUSIC VOLUME",ref musicVolume,0,1);
+                Slider(panel,228,"MOUSE / STICK SENSITIVITY",ref sensitivity,.5f,3f);
+                Slider(panel,296,"CHASE DISTANCE",ref cameraDistance,4.5f,12f);
+                Slider(panel,364,"HUD SIZE",ref hudScale,.75f,1.5f);
+                // Display options apply immediately.
+                float bw=180,by=panel.y+446;
+                var names=QualitySettings.names;int quality=QualitySettings.GetQualityLevel();
+                if(names.Length>0&&GUI.Button(new Rect(panel.x+34,by,bw,34),"QUALITY: "+names[quality].ToUpperInvariant(),tiny))QualitySettings.SetQualityLevel((quality+1)%names.Length,true);
+                if(GUI.Button(new Rect(panel.x+34+bw+16,by,bw,34),Screen.fullScreen?"FULLSCREEN: ON":"FULLSCREEN: OFF",tiny))Screen.fullScreen=!Screen.fullScreen;
+                if(GUI.Button(new Rect(panel.x+34+(bw+16)*2,by,bw,34),QualitySettings.vSyncCount>0?"VSYNC: ON":"VSYNC: OFF",tiny))QualitySettings.vSyncCount=QualitySettings.vSyncCount>0?0:1;
             }
             else
             {
-                Text(new Rect(panel.x+34,panel.y+105,565,300),"W / S     Accelerate, brake and reverse\nA / D     Steer       SPACE     Handbrake\nRMB DRAG     Orbit or look around\nMOUSE WHEEL     Zoom chase camera\nC / CAMERA BUTTON     Change view\n\nStop below 2 km/h. Hold Space while boarding.\nListen for stop requests; stop to let passengers alight.\nChoose a route in Trip Market. Fares pay on delivery.\nT repairs at stops. Fines reduce earnings and XP.\nF2 on title changes stage. Escape pauses. R restarts.",body,new Color(.84f,.89f,.88f));
+                Text(new Rect(panel.x+34,panel.y+92,575,420),
+                    "DRIVE      W / S  throttle and brake,  A / D  steer\n"+
+                    "STOP       SPACE  handbrake.  Stop in the kerb lane under 2 km/h to load and drop\n"+
+                    "CAMERA   C  change view,  F  mirror,  ESC  pause\n\n"+
+                    "WIN        Reach the terminal in time with your target delivered\n"+
+                    "CLOCK    +3 s for every pickup,  +8 s for every drop-off\n"+
+                    "STARS    Carry more and leave nobody behind\n"+
+                    "ROUTES  Win a route to open the next one",body,new Color(.9f,.93f,.92f));
             }
-            Rect back=new(panel.x+34,panel.yMax-58,572,36);
-            Fill(back,back.Contains(Event.current.mousePosition)?new Color(.72f,.48f,.15f):new Color(.13f,.24f,.27f));
-            if(GUI.Button(back,settings?"SAVE & RETURN":"RETURN",section))
+            Rect back=new(panel.x+34,panel.yMax-62,240,44);
+            if(KombiUI.Button(back,settings?"Save":"Back",true))
             {
-                PlayerPrefs.SetFloat("KombiShift.MasterVolume",volume);PlayerPrefs.SetFloat("Kombi.CameraSensitivity",sensitivity);PlayerPrefs.SetFloat("Kombi.CameraDistance",cameraDistance);PlayerPrefs.Save();
+                if(settings)SaveSettings();
                 audioSource.PlayOneShot(clickClip,.25f);settings=controls=false;
             }
+        }
+        void SaveSettings()
+        {
+            PlayerPrefs.SetFloat("KombiShift.MasterVolume",volume);PlayerPrefs.SetFloat("KombiShift.MusicVolume",musicVolume);
+            PlayerPrefs.SetFloat("Kombi.CameraSensitivity",sensitivity);PlayerPrefs.SetFloat("Kombi.CameraDistance",cameraDistance);
+            PlayerPrefs.SetFloat(KombiHudScale.PreferenceKey,hudScale);PlayerPrefs.Save();
+            var music=FindAnyObjectByType<MusicManager>();if(music!=null)music.SetVolume(musicVolume);
         }
         void Slider(Rect p,float y,string name,ref float value,float min,float max)
         {

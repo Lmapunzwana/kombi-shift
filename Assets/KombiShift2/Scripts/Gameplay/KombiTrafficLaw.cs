@@ -22,17 +22,20 @@ namespace KombiShift2.Gameplay
         private bool speedingIncident;
         public float SpeedLimit { get { float limit = Mathf.Min(defaultLimit,cityLimit); foreach (var value in limits.Values) limit = Mathf.Min(limit, value); return limit; } }
         public int TotalFines { get; private set; }
+        public static bool PenaltiesEnabled = false;
         public IReadOnlyList<TrafficOffence> Offences => offences;
         public void Configure(KombiShiftGameDirector value) => director = value;
         public void EnterLimit(KombiRoadRuleZone zone, float limit) => limits[zone] = limit;
         public void ExitLimit(KombiRoadRuleZone zone) => limits.Remove(zone);
         public bool Record(string incident, string description, int fine, float cooldown = 30f, float severity = 1f)
         {
+            // Traffic-rule penalties are switched off: the challenge is the race for passengers, not fines.
+            if (!PenaltiesEnabled) return false;
             if (director == null || director.Finished || director.Paused || (cooldowns.TryGetValue(incident, out float next) && Time.time < next)) return false;
             cooldowns[incident] = Time.time + cooldown;
             offences.Add(new TrafficOffence { incident = incident, description = description, fine = fine, time = Time.time });
             TotalFines += fine; director.DeductFine(fine);
-            director.Quality.Apply("law:" + incident, description + " — $" + fine + " game fine", -5f * severity, -Mathf.CeilToInt(5f * severity), 0f);
+            director.Quality.Apply("law:" + incident, description + " - $" + fine + " game fine", -5f * severity, -Mathf.CeilToInt(5f * severity), 0f);
             return true;
         }
         public void SampleSpeed(float kph, float seconds)

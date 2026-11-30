@@ -172,7 +172,7 @@ public static class KombiPassengerSceneUpgrade
 
     static GameObject CreateRival(GameObject player,int index)
     {
-        var rival=Object.Instantiate(player);rival.name=index==0?"Rival Kombi — Mbare Express":"Rival Kombi — City Shuttle";
+        var rival=Object.Instantiate(player);rival.name=index==0?"Rival Kombi - Mbare Express":"Rival Kombi - City Shuttle";
         foreach(var script in rival.GetComponentsInChildren<MonoBehaviour>(true)) Object.DestroyImmediate(script);
         foreach(var collider in rival.GetComponentsInChildren<Collider>(true)) Object.DestroyImmediate(collider);
         foreach(var audio in rival.GetComponentsInChildren<AudioSource>(true)) Object.DestroyImmediate(audio);

@@ -124,22 +124,34 @@ namespace KombiShift2.Vehicle
             {
                 return;
             }
+            // Before GO (briefing and countdown) and after the result, the kombi is held still on the HANDBRAKE.
+            // (Holding the foot brake at a standstill makes RCC's automatic box select reverse, so the kombi
+            // crept backwards during the briefing.)
+            director ??= FindAnyObjectByType<KombiShift2.Gameplay.KombiShiftGameDirector>();
+            if (director != null && (!director.RaceStarted || director.Finished))
+            {
+                smoothedThrottle = 0f; smoothedBrake = 0f; smoothedSteering = 0f;
+                vehicle.Inputs.OverrideInputs(new RCCP_Inputs { throttleInput = 0f, steerInput = 0f, brakeInput = 0f, handbrakeInput = 1f });
+                var held = vehicle.GetComponent<Rigidbody>();
+                if (held != null && !director.RaceStarted) held.linearVelocity = new Vector3(0f, held.linearVelocity.y, 0f);
+                return;
+            }
 
-            float requestedThrottle = Input.GetKey(KeyCode.W) || Input.GetKey(KeyCode.UpArrow) ? 1f : 0f;
-            float requestedBrake = Input.GetKey(KeyCode.S) || Input.GetKey(KeyCode.DownArrow) ? 1f : 0f;
+            float requestedThrottle = KombiShift2.Gameplay.KombiInput.Throttle;
+            float requestedBrake = KombiShift2.Gameplay.KombiInput.Brake;
 #if UNITY_EDITOR
             if(verificationInput){requestedThrottle=verificationThrottle;requestedBrake=verificationBrake;}
 #endif
-            smoothedThrottle = Mathf.MoveTowards(smoothedThrottle, requestedThrottle, Time.deltaTime * (requestedThrottle > smoothedThrottle ? 1.2f : 2.2f));
+            // Quick, predictable response: about 0.4 s to full throttle, faster release.
+            smoothedThrottle = Mathf.MoveTowards(smoothedThrottle, requestedThrottle, Time.deltaTime * (requestedThrottle > smoothedThrottle ? 2.5f : 4f));
             smoothedBrake = Mathf.MoveTowards(smoothedBrake, requestedBrake, Time.deltaTime * (requestedBrake > smoothedBrake ? 2.2f : 3.5f));
-            float requestedSteering = 0f;
-            if (Input.GetKey(KeyCode.A) || Input.GetKey(KeyCode.LeftArrow)) requestedSteering -= 1f;
-            if (Input.GetKey(KeyCode.D) || Input.GetKey(KeyCode.RightArrow)) requestedSteering += 1f;
+            float requestedSteering = KombiShift2.Gameplay.KombiInput.Steer;
 #if UNITY_EDITOR
             if(verificationInput)requestedSteering=verificationSteering;
 #endif
-            float speedSteeringLimit = Mathf.Lerp(1f, .28f, Mathf.InverseLerp(15f, 120f, vehicle.absoluteSpeed));
-            float steeringRate = requestedSteering == 0f ? 1.9f : Mathf.Lerp(1.65f, .78f, Mathf.InverseLerp(0f, 100f, vehicle.absoluteSpeed));
+            // Steering: full lock in about 0.35 s at town speeds, self-centring quickly, gentler at high speed.
+            float speedSteeringLimit = Mathf.Lerp(1f, .35f, Mathf.InverseLerp(20f, 120f, vehicle.absoluteSpeed));
+            float steeringRate = requestedSteering == 0f ? 3.5f : Mathf.Lerp(2.8f, 1.3f, Mathf.InverseLerp(0f, 100f, vehicle.absoluteSpeed));
             smoothedSteering = Mathf.MoveTowards(smoothedSteering, requestedSteering * speedSteeringLimit, Time.deltaTime * steeringRate);
 
             condition ??= vehicle.GetComponent<KombiVehicleCondition>();
@@ -148,7 +160,7 @@ namespace KombiShift2.Vehicle
                 throttleInput = (condition != null ? condition.PowerFactor : 1f) * smoothedThrottle * KombiPowertrain.ThrottleFactor(condition!=null&&vehicle.direction>=0?vehicle.absoluteSpeed*105f/condition.MaximumSpeed:vehicle.absoluteSpeed, vehicle.direction<0),
                 steerInput = Mathf.Clamp(smoothedSteering * (condition != null ? condition.SteeringFactor : 1f) + (condition != null ? condition.AlignmentPull : 0f),-1f,1f),
                 brakeInput = smoothedBrake * (condition != null ? condition.BrakeFactor : 1f),
-                handbrakeInput = Input.GetKey(KeyCode.Space) ? 1f : 0f
+                handbrakeInput = KombiShift2.Gameplay.KombiInput.Handbrake ? 1f : 0f
             };
 #if UNITY_EDITOR
             if(verificationInput)inputs.handbrakeInput=verificationPark?1f:0f;

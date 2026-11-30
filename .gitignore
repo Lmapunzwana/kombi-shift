@@ -222,3 +222,11 @@ crashlytics-build.properties
 
 # Auto-generated cache in Assets folder
 /[Aa]ssets/[Ss]ceneDependencyCache*
+
+# Commercial songs dropped into the in-game radio stay local: this repository is public.
+/Assets/Resources/Radio/*.ogg
+/Assets/Resources/Radio/*.ogg.meta
+/Assets/Resources/Radio/*.mp3
+/Assets/Resources/Radio/*.mp3.meta
+/Assets/Resources/Radio/*.wav
+/Assets/Resources/Radio/*.wav.meta

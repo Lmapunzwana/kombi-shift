@@ -142,7 +142,8 @@ namespace KombiShift2.City
                 junction.MayEnter(body,heading,ExitPoint(junction));
                 junctionWaitStarted=0;DenialReason="";return;
             }
-            bool stopRequired=junction.RequiresStop(heading);float distance=Mathf.Max(0,Vector3.Distance(body.position,junction.transform.position)-junction.radius);
+            // Distance to the painted stop line (front bumper about 0.7 m behind it when stopped).
+            bool stopRequired=junction.RequiresStop(heading);float distance=Mathf.Max(0,CityRoadGeometry.Flat(body.position,junction.transform.position)-(junction.StopLineDistance(heading)+2f));
             if(junction.signalised&&junction.MustStop(heading))
             {
                 float safeStopping=speed*speed/(2*Mathf.Max(1,profile.braking));if(distance>safeStopping+1f)targetSpeed=Mathf.Min(targetSpeed,Mathf.Sqrt(2*profile.braking*Mathf.Max(0,distance-1f)));

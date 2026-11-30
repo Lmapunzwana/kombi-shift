@@ -30,7 +30,7 @@ namespace KombiShift2.Vehicle
                     float severity=Mathf.Clamp((speed-4.2f)*depth*.7f,0,5f);
                     if(condition!=null)condition.ApplyRoadWear(severity);
                     if(director!=null && director.Vehicle.gameObject==gameObject)
-                        director.Quality.Apply("pothole",director.Passengers>0?"Passenger: Watch the road! Slow down for potholes.":"Pothole impact — suspension wear",-severity*2,-Mathf.CeilToInt(severity),3f);
+                        director.Quality.Apply("pothole",director.Passengers>0?"Passenger: Watch the road! Slow down for potholes.":"Pothole impact - suspension wear",-severity*2,-Mathf.CeilToInt(severity),3f);
                 }
                 previousDepth[i]=depth;
             }

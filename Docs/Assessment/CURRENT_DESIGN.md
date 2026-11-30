@@ -1,4 +1,4 @@
-# Kombi Shift 2 — current design and implementation
+# Kombi Shift 2 - current design and implementation
 
 Updated 9 November 2026, HAI311 Group 6, deadline 13 November 2026. This source description supersedes the 8 November design. The new expansion PDF under output/pdf describes this implementation; the earlier illustrated PDF, presentation, submission copies and historical build evidence describe the prior release. Human participation and permissions are not inferred from software changes.
 
@@ -8,9 +8,25 @@ A Harare-inspired 3D kombi-driving game for casual keyboard/mouse players aged 1
 
 The existing imported city, Hiace, passenger rigs, RCC integration, scene GUIDs and title/pause/results flow are retained. The expanded playable itinerary uses connected, previously unused bz0/bz1 roads before the original bz2 city route. It spans approximately 1.25 km and seven service locations. Reusing existing collision geometry and road assets avoids a second disconnected prototype. This is a connected bidirectional itinerary, not a general urban lane-graph pathfinder.
 
+## Win, lose and progression rules (revised 30 November 2026)
+
+This section supersedes the older target, timing, fine and rival-behaviour figures further down this document.
+
+- **Race start:** the player and two rival kombis line up side by side on one start line on the road before the first stop. After a countdown with a rules card, all three race to the first queue. Whoever arrives first loads first.
+- **Win:** reach the terminal before the clock runs out with at least the target delivered. The target is a fair share of everyone waiting: ceil(total waiting / 3 kombis), plus 2 in Rush Hour. Queues are sized so the three kombis together can carry everyone.
+- **Clock (Crazy Taxi-style):** a short base clock of route length / 6.5 m/s, plus 30 s per stop (25 s in Rush Hour), plus 45 s (30 s). It is 6% shorter per difficulty level. Every passenger boarded adds 3 s and every delivery adds 8 s, so good play extends the run.
+- **Lose:** the clock reaches 0; the kombi is written off in crashes; the stops are empty and the player carried less than the target; or the player gives up at the terminal while below target. Running short of passengers mid-route is a warning, not an instant loss.
+- **Nobody left behind:** arriving at the terminal while people still wait at stops does not end the trip. The player can go back, wait for rivals, or press ENTER to end it. Ending this way is a win only if the target was met, and then for at most 1 star (as with Bus Simulator 18's penalty for leaving passengers behind).
+- **Stars and levels:** 1 star = win; 2 = target + 3; 3 = target + 6 with 20% of the clock left. From each location the routes are ordered easiest first, and each opens only after the previous one is won. A loss replays the same route; only a win moves the kombi to the destination.
+- **Rivals:** two ruthless crews. They ignore signals, stop signs and speed limits, cruise at about 100 km/h on straights, overtake anywhere the passing lane is clear asphalt, and always take a queue just ahead of them. They steer clear of vehicles alongside and do not ram the player.
+- **No traffic penalties:** fines and police impound are disabled. The challenge is the race for passengers.
+- **Verification:** **Kombi Shift > Test Win And Lose Scenarios** runs automated Play-mode checks of the win path (including the terminal refusing to finish while people wait), the time-out loss, the written-off loss and an idle-player loss. Results go to `Docs/Validation/OutcomeTests/results.txt`. These are rule checks, not human playtests.
+
+Design references: Crazy Taxi's time-extension arcade rules; Bus Simulator 18's end-of-route star rating and penalty for leaving passengers behind; and fail-state design writing that recommends clear, recoverable failure in demanding games.
+
 ## Player loop and progression
 
-Select Morning Shift or Rush Hour on the title screen (F2), start, locate a queue, drive and stop below 2 km/h. Hold Space while passengers walk through the doorway and occupy separate seats. Each real seat arrival creates a PassengerTrip, with origin, downstream destination, fare, happiness, patience, state and request flag. Alternate arrivals choose the next valid service stop or Mbare; this deterministic mix guarantees intermediate and terminal trips without invalid upstream destinations.
+Open the Trip Market (the day clock decides peak or off-peak), start, locate a queue, drive and stop below 2 km/h. Hold Space while passengers walk through the doorway and occupy separate seats. Each real seat arrival creates a PassengerTrip, with origin, downstream destination, fare, happiness, patience, state and request flag. Alternate arrivals choose the next valid service stop or Mbare; this deterministic mix guarantees intermediate and terminal trips without invalid upstream destinations.
 
 Near a destination, passengers request a stop through visible text and a locally generated bell. Stop in its service radius to run the existing alighting character animation. A completed alighting trip pays its configured fare and earns service XP. Intermediate deliveries count toward the shift target; the player must finish at Mbare before time expires. Fares are earned on completed delivery, replacing the earlier boarding-income rule. A success time bonus is round(remaining seconds × 0.08). Best successful net earnings persist by stage.
 
@@ -65,12 +81,12 @@ See Docs/Validation/Expansion and EXPANSION_ENGINEERING_REPORT.md for executed t
 
 At least three authentic human sessions, severity analysis, three observation-linked fixes and same-task retests remain required. No tester, feedback, group contribution, assigned-book consultation or panel exercise is fabricated. Native Windows/weak-machine/browser usability and accessibility still need genuine human hardware evidence. Existing PDF/deck/submission snapshots must be regenerated from this updated source before hand-in.
 
-## Passenger layout repair — 10 November 2026
+## Passenger layout repair - 10 November 2026
 
 The player and both rivals carry twelve passengers in three columns and four rows, with 0.38 m lateral spacing and 0.6 m row spacing. Seat anchors stay inside the Hiace body, above its floor. Cabin anchors scale the stylized avatars to 75% to fit the usable interior; alighting restores their original walking size. Each station has two physical six-place benches; arrivals reserve free positions, and overflow arrivals stand on the pavement. Passenger pelvis positions align with the actual anchor, and arrivals snap to the final destination before sitting. All seven service points use the forward left lane. Boarding requires a matching heading and lane; rivals queue without overtaking, and reverse traffic restores its saved travel direction at startup.
 
 Use **Kombi Shift > Repair Passenger Seats And Left Stops** only on the saved driving scene outside Play mode. The action backs up the scene and player prefab under `Review/BeforeSeatingLane-*`, preserves passenger references and road assets, and saves the repaired layout. **Inspect Passenger Seats And Left Stops** audits the authored scene and renders disposable previews without saving staged passengers.
 
-## Existing-city infrastructure — 11 November 2026
+## Existing-city infrastructure - 11 November 2026
 
 The new canonical city design is [CityInfrastructure/DESIGN_AND_ARCHITECTURE.md](CityInfrastructure/DESIGN_AND_ARCHITECTURE.md), with [diagrams](CityInfrastructure/DIAGRAMS.md) and the [current engineering report](CityInfrastructure/ENGINEERING_REPORT.md). Selected Trip Market routes supersede the earlier single-itinerary limitation and earlier blanket passing/Give Way restrictions. Direct-scene regression retains the older authored itinerary. Imported city assets remain intact; safe city navigation is limited to the audited connected component, with exclusions documented.

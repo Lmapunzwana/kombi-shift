@@ -109,9 +109,12 @@ public sealed class KombiAssessmentVerification : MonoBehaviour
         // Stage at terminal and point route progress there without pretending it was driven.
         typeof(KombiShiftGameDirector).GetField("stopIndex",BindingFlags.Instance|BindingFlags.NonPublic).SetValue(director,director.StopCount-1);
         var last=director.Stations.Last();car.transform.SetPositionAndRotation(last.ServicePoint.position,last.ServicePoint.rotation);
-        deadline=Time.realtimeSinceStartup+5;
+        // Short of the target, an empty terminal asks before ending (Enter / gamepad Y) instead of failing at once.
+        deadline=Time.realtimeSinceStartup+2;
         while(!director.Finished&&Time.realtimeSinceStartup<deadline)yield return null;
-        Check(director.Finished&&!director.Success,"Empty terminal delivery fails");
+        Check(!director.Finished&&director.Notice.Contains("end the trip"),"Empty terminal short of the target asks before ending");
+        typeof(KombiShiftGameDirector).GetMethod("CompleteAtTerminal",BindingFlags.Instance|BindingFlags.NonPublic).Invoke(director,null);
+        Check(director.Finished&&!director.Success,"Confirmed early terminal end fails the target");
         Time.timeScale=1;yield return SceneManager.LoadSceneAsync("KombiShift_FirstShift");yield return null;yield return null;
         director=FindFirstObjectByType<KombiShiftGameDirector>();
         typeof(KombiShiftGameDirector).GetField("timeRemaining",BindingFlags.Instance|BindingFlags.NonPublic).SetValue(director,.01f);

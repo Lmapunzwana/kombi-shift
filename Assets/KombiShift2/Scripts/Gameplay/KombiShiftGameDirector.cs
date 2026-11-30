@@ -26,7 +26,24 @@ namespace KombiShift2.Gameplay
         private bool success;
         private bool paused;
         private bool servicing;
-        private string notice;
+        // Why the shift was lost (shown on the result screen), and the countdown before the start.
+        private string failReason = "";
+        private float startAt;
+        private int routeTarget = -1;
+        private float nextTimeWarning = 60f;
+        private float raceStartedAt;
+        private bool warnedOutLoaded;
+        private int leftBehind;
+        public int LeftBehind => leftBehind;
+        // Crazy Taxi-style time bonuses: a short clock that good driving extends.
+        public const float BoardingBonus = 3f, DeliveryBonus = 8f;
+        private PassengerStation loggedStop;
+        // Stars earned this run and whether they beat the route's best.
+        public int StarsEarned { get; private set; }
+        public bool NewBestStars { get; private set; }
+        public int RouteDifficulty => CareerActive ? Mathf.Clamp(CityTripSelection.Selected.difficulty, 1, 5) : 1;
+        private string noticeText; private float noticeUntil;
+        private string notice { get => !RaceStarted || Time.time < noticeUntil ? noticeText : ""; set { noticeText = value; noticeUntil = Time.time + 7f; } }
         private PassengerStation[] stations;
         private RivalKombiAI[] rivals;
         private KombiPassengerCabin cabin;
@@ -37,6 +54,24 @@ namespace KombiShift2.Gameplay
         private float nextTrailSample, playerFlipped, playerStuck;
         private Texture2D mapPixel;
         public void SetRoutePath(Transform[] points) { routePath = points; }
+        // Daily Target career: distance actually driven pays for diesel; every trip is recorded once.
+        private float odometer; private Vector3 lastOdometerPosition; private bool reachedTerminal, careerRecorded;
+        private KombiCrew[] roadCrews = Array.Empty<KombiCrew>();
+        public bool CareerActive => CityTripSession.Active && CityTripSelection.Selected != null;
+        public float RealKilometresDriven => CareerActive ? CityTripSelection.Selected.RealKilometres(odometer) : 0f;
+        public float FuelSpent => CareerActive ? KombiCareer.FuelCost(RealKilometresDriven) : 0f;
+        public KombiCrew CrewOf(RivalKombiAI rival) { int i = rivals == null ? -1 : Array.IndexOf(rivals, rival); return i >= 0 && i < roadCrews.Length ? roadCrews[i] : null; }
+        // The stop the player is currently heading for; aggressive rivals race for it.
+        public PassengerStation PlayerTargetStation
+        {
+            get
+            {
+                if (stations == null || stations.Length == 0 || vehicle == null) return null;
+                Vector3 target = CurrentTarget; PassengerStation best = null; float distance = float.MaxValue;
+                foreach (var s in stations) { if (s == null) continue; float d = (s.ServicePoint.position - target).sqrMagnitude; if (d < distance) { distance = d; best = s; } }
+                return best;
+            }
+        }
         [SerializeField] private List<PassengerTrip> trips = new();
         [SerializeField] private float requestRadius = 90f, missedStopPenalty = 20f;
         [SerializeField] private int missedStopXP = 10;
@@ -50,7 +85,8 @@ namespace KombiShift2.Gameplay
         public KombiTrafficLaw Law { get; private set; }
         public float Happiness => trips.Where(x => x.state != TripState.Completed).Select(x => x.happiness).DefaultIfEmpty(100f).Average();
         public int Delivered => delivered;
-        public string DropRequest => trips.Any(x => x.requested && x.state != TripState.Completed) ? "STOP REQUESTED — " + stations[trips.First(x => x.requested && x.state != TripState.Completed).destination].name : "";
+        public float DeliveredHappiness => trips.Where(x => x.state == TripState.Completed).Select(x => x.happiness).DefaultIfEmpty(-1f).Average();
+        public string DropRequest => trips.Any(x => x.requested && x.state != TripState.Completed) ? "STOP REQUESTED - " + stations[trips.First(x => x.requested && x.state != TripState.Completed).destination].name : "";
         public bool AtServicePoint => stations != null && stations.Any(x => x != null && Vector3.Distance(vehicle.transform.position, x.ServicePoint.position) < stopRadius);
         public bool TrySpend(int amount) { if (amount < 0 || earnings < amount) return false; earnings -= amount; RepairExpenses += amount; return true; }
         public void DeductFine(int amount) => earnings -= Mathf.Max(0, amount);
@@ -62,20 +98,38 @@ namespace KombiShift2.Gameplay
         public event Action<bool> OnShiftFinished;
         public KombiStage Stage { get; private set; }
         public bool Success => finished && success;
-        public int MinimumPassengers => CityTripSession.Active ? CityTripSelection.DeliveryTarget : KombiChallenge.MinimumPassengers(Stage);
+        // City trips: carry more than an average crew's share of everyone waiting (TotalDemand / kombis),
+        // so the rivals out-loading you loses the trip. Direct scene runs keep the stage setting.
+        public int MinimumPassengers => routeTarget >= 0 ? routeTarget : CityTripSession.Active && CityTripSession.TotalDemand == 0 ? CityTripSelection.DeliveryTarget : KombiChallenge.MinimumPassengers(Stage);
+        public string FailReason => failReason;
+        // People still at pickup stops (not yet aboard any kombi).
+        public int StrandedPassengers => stations == null ? 0 : stations.Where(s => s != null && !s.Terminal).Sum(s => s.StrandedCount);
+        public PassengerStation StrandedStop => stations?.FirstOrDefault(s => s != null && !s.Terminal && s.StrandedCount > 0);
+        public int RivalsStillWorking => rivals == null ? 0 : rivals.Count(r => r != null && r.isActiveAndEnabled && !r.FinishedTrip);
+        public float CountdownRemaining => RaceStarted ? 0f : Mathf.Max(0f, startAt - Time.time);
         public float Duration => shiftSeconds;
         public float StoppingRadius => stopRadius;
+        public string DestinationName => CityTripSession.Active && CityTripSelection.Selected != null ? CityTripSelection.Selected.destination : "Mbare";
         public void SetPaused(bool value)
         {
             if (finished || paused == value) return;
             paused = value; Time.timeScale = paused ? 0f : 1f;
             OnPauseChanged?.Invoke(paused);
         }
-        public void ReturnToMenu() { Time.timeScale = 1f; SceneManager.LoadScene("KombiMainMenu"); }
-        public void RestartShift() { Time.timeScale = 1f; SceneManager.LoadScene(SceneManager.GetActiveScene().name); }
+        public void ReturnToMenu() { RecordCareerTrip(false); Time.timeScale = 1f; SceneManager.LoadScene("KombiMainMenu"); }
+        public void RestartShift() { RecordCareerTrip(false); Time.timeScale = 1f; SceneManager.LoadScene(SceneManager.GetActiveScene().name); }
+        // After arriving at a terminal the kombi is parked there: the next trip starts from the Trip Market.
+        public bool CanReplay => !(CareerActive && reachedTerminal);
         // Next: back to the route map so the player chooses the next trip (Morning success moves on to Rush Hour).
         public void NextStage() { if (success && Stage == KombiStage.Morning) KombiChallenge.Selected = KombiStage.RushHour; KombiShift2.UI.KombiMainMenu.OpenMarketOnLoad = true; ReturnToMenu(); }
         public static float LoadRequestedAt = -1f;
+        // Automated win/lose tests (KombiOutcomeTest): nothing is saved to the career, stars or location.
+        public static bool OutcomeTest;
+        public void TestSetTimeRemaining(float seconds) { if (OutcomeTest) timeRemaining = Mathf.Max(0f, seconds); }
+        public void TestSetTarget(int target) { if (OutcomeTest) routeTarget = Mathf.Max(1, target); }
+        // Screen captures only: show the result screen without ending the run or saving anything.
+        public void TestShowResult(bool won, int stars, string reason)
+        { if (!OutcomeTest) return; finished = true; success = won; StarsEarned = stars; failReason = reason ?? ""; }
         public RCCP_CarController Vehicle => vehicle;
         public int CurrentStop => stopIndex;
         public int StopCount => stops?.Length ?? 0;
@@ -91,13 +145,14 @@ namespace KombiShift2.Gameplay
         public bool RaceStarted { get; private set; }
         public int RivalsFinished => rivals == null ? 0 : rivals.Count(x => x != null && x.FinishedTrip);
         public int RivalPassengers =>rivals == null ? 0 : rivals.Sum(x => x != null ? x.PassengersTaken : 0);
-        public string Notice => servicing ? (trips.Any(x => x.state == TripState.Alighting) ? "ALIGHTING — KEEP THE KOMBI STOPPED" : "BOARDING — KEEP THE KOMBI STOPPED") : notice;
+        public string Notice => servicing ? (trips.Any(x => x.state == TripState.Alighting) ? "ALIGHTING - KEEP THE KOMBI STOPPED" : "BOARDING - KEEP THE KOMBI STOPPED") : notice;
         public Vector3 CurrentTarget {
             get {
                 var request = trips.Where(x => x.requested && x.state != TripState.Completed).OrderBy(x => Vector3.SqrMagnitude(stations[x.destination].ServicePoint.position - vehicle.transform.position)).FirstOrDefault();
                 if (request != null) return stations[request.destination].ServicePoint.position;
                 if (StopCount == 0) return transform.position;
                 int index = Mathf.Min(stopIndex, StopCount - 1);
+                if (index == StopCount - 1 && onboard.Count == 0 && StrandedStop != null) return StrandedStop.ServicePoint.position;
                 return stations != null && index < stations.Length && stations[index] != null
                     ? stations[index].ServicePoint.position : stops[index].position;
             }
@@ -114,6 +169,7 @@ namespace KombiShift2.Gameplay
         private void Start()
         {
             Time.timeScale = 1f;
+            Application.backgroundLoadingPriority = ThreadPriority.BelowNormal;   // back to normal once the shift is loaded
             Stage = KombiChallenge.Selected;
             int treesRemoved = CityPresentationCleanup.Apply(CityRoadNetwork.Active);
             if (LoadRequestedAt >= 0f) { Debug.Log($"KOMBI_LOAD shift ready in {Time.realtimeSinceStartup - LoadRequestedAt:0.00} s (road trees hidden: {treesRemoved})"); LoadRequestedAt = -1f; }
@@ -127,12 +183,32 @@ namespace KombiShift2.Gameplay
             cabin = vehicle != null ? vehicle.GetComponent<KombiPassengerCabin>() : null;
             stations = stops == null ? Array.Empty<PassengerStation>() : stops.Select(x => x != null ? x.GetComponent<PassengerStation>() : null).ToArray();
             rivals = FindObjectsByType<RivalKombiAI>(FindObjectsSortMode.None);
+            if (CareerActive) roadCrews = KombiCareer.RoadCrews(CityTripSelection.Selected.id, rivals.Length);
             for (int i = 0; i < rivals.Length; i++)
             {
-                rivals[i].SetPersonality(Stage==KombiStage.Morning ? (i%2==0?RivalPersonality.Aggressive:RivalPersonality.Competitive) : RivalPersonality.Aggressive, i % 2 == 0 ? new Color(.95f,.35f,.22f) : new Color(.35f,.6f,1f));
-                rivals[i].ActivityChanged += (rival, activity) => Announce(rival.name + ": " + activity);
-                rivals[i].SetChallenge(KombiChallenge.RivalSpeed(Stage), KombiChallenge.RivalDelay(Stage));
+                var crew = i < roadCrews.Length ? roadCrews[i] : null;
+                Color paint = i % 2 == 0 ? new Color(.95f,.35f,.22f) : new Color(.35f,.6f,1f);
+                // Every rival crew on the road is ruthless: no rules, no giving way, only passengers.
+                rivals[i].name = rivals[i].name.Replace("\u2014", "-");   // scene names saved with a long dash
+                if (crew != null) rivals[i].name = "Rival Kombi - " + crew.name;
+                rivals[i].SetPersonality(RivalPersonality.Aggressive, paint);
+                // Rival chatter stays in the HUD rival list; only a direct challenge interrupts the player's notice.
+                rivals[i].ActivityChanged += (rival, activity) => { if (activity.StartsWith("Racing you")) Announce(rival.name.Replace("Rival Kombi - ", "") + ": " + activity); };
+                // Harder routes: faster rivals (+7% per difficulty level).
+                rivals[i].SetChallenge(KombiChallenge.RivalSpeed(Stage) * (1f + .07f * (RouteDifficulty - 1)), KombiChallenge.RivalDelay(Stage));
             }
+            if (CityTripSession.Active && CityTripSession.TotalDemand > 0)
+            {
+                int kombis = rivals.Length + 1, total = CityTripSession.TotalDemand;
+                // A fair share of everyone waiting (Rush Hour asks for two more).
+                int share = Mathf.CeilToInt(total / (float)kombis) + (Stage == KombiStage.RushHour ? 2 : 0);
+                routeTarget = Mathf.Clamp(share, 1, Mathf.Max(1, total - rivals.Length * 4));
+                // A route with only the rank to load from: a full kombi is the most anyone can carry.
+                if (StopCount <= 2 && cabin != null) routeTarget = Mathf.Min(routeTarget, cabin.Seats.Length);
+            }
+            startAt = Time.time + 8f;   // time to read the rules card; ENTER skips to the last 3 s
+            KombiShift2.UI.KombiDriverControls.Ensure(this);
+            KombiShift2.UI.KombiPauseMenu.Ensure(this);
             Quality = vehicle.GetComponent<KombiServiceQuality>() ?? vehicle.gameObject.AddComponent<KombiServiceQuality>(); Quality.Configure(this);
             Condition = vehicle.GetComponent<KombiVehicleCondition>() ?? vehicle.gameObject.AddComponent<KombiVehicleCondition>(); Condition.Configure(this);
             Law = vehicle.GetComponent<KombiTrafficLaw>() ?? vehicle.gameObject.AddComponent<KombiTrafficLaw>(); Law.Configure(this);
@@ -142,29 +218,42 @@ namespace KombiShift2.Gameplay
             for (int n = 0; n < samples.Length; n++) samples[n] = Mathf.Sin(n * 2f * Mathf.PI * 660f / 22050f) * .12f * (1f - n / (float)samples.Length);
             requestTone.SetData(samples, 0);
             Quality.Changed += (message, xp) => { notice = message + $"  XP {xp:+0;-0;0}"; serviceAudio.PlayOneShot(requestTone, .45f); };
-            notice = $"{KombiChallenge.Name(Stage)} — deliver {MinimumPassengers}+ passengers to {(CityTripSession.Active?CityTripSelection.Selected.destination:"Mbare")}. Press W to start: the rivals go when you go.";
+            notice = $"{KombiChallenge.Name(Stage)} - carry {MinimumPassengers}+ of the {(CityTripSession.TotalDemand > 0 ? CityTripSession.TotalDemand.ToString() : "waiting")} passengers to {DestinationName} and leave no one at the stops.";
         }
 
         private void Update()
         {
-            if (Input.GetKeyDown(KeyCode.Escape) && !finished) SetPaused(!paused);
-            if (Input.GetKeyDown(KeyCode.R)) RestartShift();
+            // While paused, KombiPauseMenu handles navigation, back and the confirmed restart.
+            if (!finished && KombiInput.PausePressed) SetPaused(!paused);
+            if (KombiInput.RestartPressed && finished && CanReplay) { RestartShift(); return; }
+            // ENTER = the primary button on the result screen: retry after a loss, next route after a win.
+            if (finished && KombiInput.ConfirmPressed) { if (!success && CanReplay) RestartShift(); else NextStage(); return; }
+            if (finished && KombiInput.BackPressed) { ReturnToMenu(); return; }
             if (paused || finished || vehicle == null || StopCount == 0) return;
             // Like a race start: the clock and the rivals wait for the player's first throttle press.
+            // All three kombis wait at the rank for the countdown, then load from the same queue.
             if (!RaceStarted)
             {
-                bool throttle = Input.GetKey(KeyCode.W) || Input.GetKey(KeyCode.UpArrow);
-                if (!throttle && vehicle.absoluteSpeed < 1.5f && !Application.isBatchMode) return;
-                RaceStarted = true;
-                notice = "GO! The rivals are racing you to the passengers.";
+                if (Time.time < startAt && !Application.isBatchMode)
+                {
+                    if (KombiInput.ConfirmPressed && startAt - Time.time > 3f) startAt = Time.time + 3f;
+                    noticeText = $"{KombiChallenge.Name(Stage)}: carry {MinimumPassengers}+ ({MinimumPassengers + 3}+ for 2 stars, {MinimumPassengers + 6}+ for 3), leave no one at the stops, reach {DestinationName} in {Mathf.CeilToInt(shiftSeconds / 60f)} min.  Starting in {Mathf.CeilToInt(startAt - Time.time)}…";
+                    return;
+                }
+                RaceStarted = true; raceStartedAt = Time.time;
+                notice = $"GO! Race the rivals to {(stations != null && stations.Length > 0 && stations[0] != null ? stations[0].name : "the rank")} - first kombi there loads first.";
             }
             timeRemaining = Mathf.Max(0f, timeRemaining - Time.deltaTime);
+            Vector3 travelled = vehicle.transform.position - lastOdometerPosition; travelled.y = 0f;
+            if (lastOdometerPosition != Vector3.zero && travelled.magnitude < 30f) odometer += travelled.magnitude;
+            lastOdometerPosition = vehicle.transform.position;
             // Recovery: upside down for 2 s, or pressing W for 5 s without moving -> back onto the road.
             playerFlipped = CityRoadRecovery.IsFlipped(vehicle.transform) ? playerFlipped + Time.deltaTime : 0f;
-            bool pushing = Input.GetKey(KeyCode.W) || Input.GetKey(KeyCode.UpArrow);
+            bool pushing = KombiInput.ThrottleHeld;
             playerStuck = pushing && !servicing && vehicle.absoluteSpeed < 1f ? playerStuck + Time.deltaTime : 0f;
             if ((playerFlipped > 2f || playerStuck > 5f) && CityRoadRecovery.Place(vehicle.GetComponent<Rigidbody>(), vehicle.transform.forward))
             { playerFlipped = playerStuck = 0f; notice = "Kombi recovered back onto the road."; }
+            if (KombiInput.ResetPressed) ResetOntoRoad();
             // Record the path actually driven for the end-of-shift route map.
             if (Time.time >= nextTrailSample)
             {
@@ -172,40 +261,71 @@ namespace KombiShift2.Gameplay
                 Vector3 here = vehicle.transform.position;
                 if (driven.Count == 0 || (driven[^1] - here).sqrMagnitude > 9f) driven.Add(here);
             }
-            if (timeRemaining <= 0f) { Finish(false); return; }
-            if (Input.GetKeyDown(KeyCode.T)) notice = Condition.Repair() ? "Vehicle repaired." : $"Repair at a stop, below 2 km/h: ${Condition.RepairPrice}";
+            if (timeRemaining <= 0f) { Lose($"Time ran out before the trip was finished. {StrandedPassengers} passengers still waiting at the stops."); return; }
+            if (timeRemaining <= nextTimeWarning) { notice = $"{Mathf.CeilToInt(nextTimeWarning)} seconds left!"; nextTimeWarning = nextTimeWarning > 30f ? 30f : -1f; }
+            if (Condition != null && Condition.Health <= 10.01f) { Lose("Kombi written off: too many crashes."); return; }
+            if (!servicing && routeTarget > 0)
+            {
+                int stillPossible = delivered + onboard.Count + (stations == null ? 0 : stations.Where(s => s != null && !s.Terminal).Sum(s => s.WaitingCount));
+                // Not an instant loss any more: a warning, and the trip is decided at the terminal.
+                if (stillPossible < routeTarget && !warnedOutLoaded) { warnedOutLoaded = true; notice = $"The rivals have taken most passengers: at most {stillPossible} left for you (target {routeTarget}). Fight for every one!"; }
+            }
+            if (KombiInput.RepairPressed) RequestRepair();
             if (Time.time >= nextTripSample) { SampleTrips(); nextTripSample = Time.time + .5f; }
             if (servicing) return;
             // The selected terminal remains a valid destination even after skipped pickups.
             if(CityTripSession.Active)
             {
                 var terminal=stations.FirstOrDefault(s=>s!=null&&s.Terminal);
-                if(terminal!=null&&vehicle.absoluteSpeed<2f&&terminal.MatchesApproach(vehicle.transform)&&Vector3.Distance(vehicle.transform.position,terminal.ServicePoint.position)<stopRadius)
-                {StartCoroutine(DropOff(terminal));return;}
+                if(terminal!=null&&vehicle.absoluteSpeed<2f&&(terminal.InBay(vehicle.transform)||terminal.MatchesApproach(vehicle.transform)&&Vector3.Distance(vehicle.transform.position,terminal.ServicePoint.position)<stopRadius))
+                {ArriveAtTerminal(terminal);return;}
             }
             // Drop-off service is independent of pickup progression and reservations.
             foreach (var drop in stations)
             {
                 if (drop == null || drop.Terminal || !trips.Any(x => x.state != TripState.Completed && (stations[x.destination] == drop || x.missed))) continue;
-                if (vehicle.absoluteSpeed < 2f && drop.MatchesApproach(vehicle.transform) && Vector3.Distance(vehicle.transform.position, drop.ServicePoint.position) < stopRadius)
+                if (vehicle.absoluteSpeed < 2f && drop.InBay(vehicle.transform))
                 { StartCoroutine(AlightAt(drop, false)); return; }
             }
             // A full vehicle must deliver instead of waiting forever at another pickup.
             if (cabin != null && onboard.Count >= cabin.Seats.Length)
                 stopIndex = CityTripSession.Active ? trips.Where(t=>t.state!=TripState.Completed).Select(t=>t.destination).DefaultIfEmpty(StopCount-1).Min() : StopCount - 1;
-            while (stopIndex < StopCount - 1 && stations[stopIndex] != null && !stations[stopIndex].HasWaiting && !stations[stopIndex].Reserved && !trips.Any(x => x.destination == stopIndex && x.state != TripState.Completed))
+            while (stopIndex < StopCount - 1 && stations[stopIndex] != null && ((!stations[stopIndex].HasWaiting && !stations[stopIndex].Reserved && !trips.Any(x => x.destination == stopIndex && x.state != TripState.Completed)) || DrivenPast(stations[stopIndex])))
             {
+                if (stations[stopIndex].HasWaiting && DrivenPast(stations[stopIndex])) notice = $"You drove past {stations[stopIndex].WaitingCount} waiting at {stations[stopIndex].name}. Someone must still collect them.";
+                else notice = "Next stop - rivals can take waiting passengers.";
                 stopIndex++;
-                notice = "Next stop — rivals can take waiting passengers.";
             }
             var station = stations[stopIndex];
             if (station == null || cabin == null) return;
             Vector3 distance = vehicle.transform.position - station.ServicePoint.position; distance.y = 0f;
-            if (distance.magnitude > stopRadius || vehicle.absoluteSpeed >= 2f) return;
-            if (!station.MatchesApproach(vehicle.transform)) { notice="Use the left lane and face the stop direction to serve passengers."; return; }
-            if (station.Terminal) { StartCoroutine(DropOff(station)); return; }
-            if (station.Reserved) { notice = "A rival reached this stop first."; return; }
-            if (onboard.Count < cabin.Seats.Length && station.HasWaiting) StartCoroutine(Board(station));
+            bool inBay = station.InBay(vehicle.transform) || station.DoubleParked(vehicle.transform);
+            // Coaching on the way in, like bus sims: which way to adjust before the kombi stops.
+            if (!inBay && distance.magnitude < 25f && vehicle.absoluteSpeed < 20f && (station.HasWaiting || station.Terminal))
+            { string hint = station.ApproachHint(vehicle.transform); if (hint.Length > 0) notice = hint; }
+            if (vehicle.absoluteSpeed >= 2f) { loggedStop = null; return; }
+            // One log line per stop the player halts near: shows why loading did or did not start.
+            if (distance.magnitude < 25f && loggedStop != station)
+            {
+                loggedStop = station;
+                Vector3 h = vehicle.transform.forward; h.y = 0f;
+                Debug.Log($"KOMBI_STOP player halted at {station.name}: along {station.Along(vehicle.transform):0.0} m, lateral {Vector3.Dot(vehicle.transform.position - station.ServicePoint.position, station.ServicePoint.right):0.0} m, heading match {Vector3.Dot(h.normalized, Vector3.ProjectOnPlane(station.ServicePoint.forward, Vector3.up).normalized):0.00}, inBay {inBay}, waiting {station.WaitingCount}, stranded {station.StrandedCount}, onboard {onboard.Count}");
+            }
+            var bay = inBay ? station : stations.FirstOrDefault(s => s != null && !s.Terminal && (s.InBay(vehicle.transform) || s.DoubleParked(vehicle.transform)));
+            if (bay == null) return;
+            if (bay.Terminal) { ArriveAtTerminal(bay); return; }
+            if (onboard.Count >= cabin.Seats.Length) { notice = "Kombi full - drop riders off before loading more."; return; }
+            if (bay.HasWaiting) StartCoroutine(Board(bay));
+            else if (bay.Reserved) notice = "A rival is loading the last passengers here.";
+        }
+
+        // Past the stop along its kerb line (and still near it), so it is now behind the kombi.
+        private bool DrivenPast(PassengerStation station)
+        {
+            if (station == null || station.Terminal) return false;
+            Vector3 d = vehicle.transform.position - station.ServicePoint.position; d.y = 0f;
+            Vector3 heading = vehicle.transform.forward; heading.y = 0f;
+            return station.Along(vehicle.transform) > 8f && d.magnitude < 45f && Vector3.Dot(heading.normalized, Vector3.ProjectOnPlane(station.ServicePoint.forward, Vector3.up).normalized) > .3f;
         }
 
         private IEnumerator Board(PassengerStation station)
@@ -213,17 +333,28 @@ namespace KombiShift2.Gameplay
             servicing = true;
             yield return station.Board(vehicle.transform, cabin.Doorway, cabin.Seats, onboard.Count,
                 person => {
-                    onboard.Add(person); passengers++;
+                    onboard.Add(person); passengers++; timeRemaining += BoardingBonus;
                     int origin = Array.IndexOf(stations, station);
-                    // Alternate intermediate and terminal trips, always downstream.
-                    int destination = passengers % 2 == 0 ? StopCount - 1 : Mathf.Min(origin + 1, StopCount - 1);
-                    while (destination < StopCount - 1 && stations[destination] == null) destination++;
+                    int destination = PickDestination(origin);
                     var trip = new PassengerTrip { fare = FareForTrip(origin,destination), passenger = person, boardingStation = origin, destination = destination, boardedAt = Time.time };
                     trips.Add(trip); TripChanged?.Invoke(trip);
                 },
-                () => !finished && vehicle != null && station.MatchesApproach(vehicle.transform) && vehicle.absoluteSpeed < 2f && Vector3.Distance(vehicle.transform.position, station.ServicePoint.position) < stopRadius + 2f);
+                () => !finished && vehicle != null && station.CanLoadFrom(vehicle.transform) && vehicle.absoluteSpeed < 2f);
             servicing = false;
             notice = station.HasWaiting ? "Stop fully to finish boarding." : "Passengers aboard. Continue to the next stop.";
+        }
+
+        // Riders want different stops: the first rider of the shift goes to the next stop (teaching stop requests);
+        // after that, more head for the terminal at peak, the rest spread over the stops ahead.
+        private int PickDestination(int origin)
+        {
+            int last = StopCount - 1;
+            var ahead = new List<int>();
+            for (int i = origin + 1; i < last; i++) if (stations[i] != null) ahead.Add(i);
+            if (ahead.Count == 0) return last;
+            if (passengers == 1) return ahead[0];
+            float toTerminal = Stage == KombiStage.RushHour ? .55f : .4f;
+            return UnityEngine.Random.value < toTerminal ? last : ahead[UnityEngine.Random.Range(0, ahead.Count)];
         }
 
         private void SampleTrips()
@@ -233,7 +364,7 @@ namespace KombiShift2.Gameplay
                 if (trip.state == TripState.Completed || trip.state == TripState.Alighting) continue;
                 float distance = Vector3.Distance(vehicle.transform.position, stations[trip.destination].ServicePoint.position);
                 if (trip.Request(distance, requestRadius))
-                { notice = $"Passenger requests drop-off: {stations[trip.destination].name} — {Mathf.RoundToInt(distance)} m"; serviceAudio.PlayOneShot(requestTone); TripChanged?.Invoke(trip); }
+                { notice = $"Passenger requests drop-off: {stations[trip.destination].name} - {Mathf.RoundToInt(distance)} m"; serviceAudio.PlayOneShot(requestTone); TripChanged?.Invoke(trip); }
                 if (trip.CheckMissed(distance, CityTripSession.Active?45f:requestRadius))
                 { Quality.Apply("missed:" + trip.passenger.GetEntityId(), "Passenger: You missed my stop! Stop at a nearby station.", 0f, -missedStopXP, 0f); trip.Adjust(20f - missedStopPenalty); TripChanged?.Invoke(trip); }
                 if (Time.time - trip.boardedAt > trip.patienceSeconds)
@@ -244,8 +375,47 @@ namespace KombiShift2.Gameplay
         private IEnumerator DropOff(PassengerStation station)
         {
             yield return AlightAt(station, true);
-            if (!finished && onboard.Count == 0) Finish(delivered >= MinimumPassengers);
+            if (!finished && onboard.Count == 0) EvaluateAtTerminal();
         }
+
+        private void ArriveAtTerminal(PassengerStation terminal)
+        {
+            if (onboard.Count > 0) { StartCoroutine(DropOff(terminal)); return; }
+            EvaluateAtTerminal();
+        }
+
+        // Win: every rider delivered, no one left at any stop, and at least the target carried.
+        // Arriving while people still wait at the stops does not end the trip; ENTER gives up (a loss).
+        private void EvaluateAtTerminal()
+        {
+            int stranded = StrandedPassengers;
+            if (stranded > 0)
+            {
+                var stop = StrandedStop; int working = RivalsStillWorking;
+                notice = $"{stranded} passengers still waiting at {stop.name}. The trip is not finished until every stop is empty - " +
+                         (working > 0 ? $"go back for them or wait for the {working} rival kombi(s). " : "go back for them. ") +
+                         (delivered >= MinimumPassengers ? "ENTER ends the trip now (max 1 star)." : "ENTER gives up (loss).");
+                if (KombiInput.EndTripPressed)
+                {
+                    leftBehind = stranded;
+                    if (delivered >= MinimumPassengers) CompleteAtTerminal(true, "");
+                    else CompleteAtTerminal(false, $"Trip abandoned with {stranded} passengers left at the stops and {delivered}/{MinimumPassengers} delivered.");
+                }
+                return;
+            }
+            if (delivered >= MinimumPassengers) CompleteAtTerminal(true, "");
+            else CompleteAtTerminal(false, $"The rivals out-worked you: {delivered} delivered, target {MinimumPassengers} (rivals carried {RivalPassengers}).");
+        }
+
+        private void CompleteAtTerminal(bool won, string reason)
+        {
+            // Only a win moves the kombi on to this terminal (and opens the next route); after a loss the
+            // player replays the same route from the same rank, like a race career.
+            if (CityTripSession.Active && won && !OutcomeTest) { CityTripSelection.CurrentLocation = CityTripSelection.Selected.destination; reachedTerminal = true; }
+            if (won) Finish(true); else Lose(reason);
+        }
+
+        private void Lose(string reason) { if (finished) return; failReason = reason; Finish(false); }
 
         private IEnumerator AlightAt(PassengerStation station, bool terminal)
         {
@@ -266,7 +436,7 @@ namespace KombiShift2.Gameplay
                 while (!finished && person != null && person.State != PassengerState.Delivered) yield return null;
                 if (finished) break;
                 trip.state = TripState.Completed; trip.Adjust(trip.missed ? 0f : 5f);
-                onboard.Remove(person); delivered++; earnings += trip.fare; GrossEarnings += trip.fare; OnFareEarned?.Invoke(trip.fare);
+                onboard.Remove(person); delivered++; timeRemaining += DeliveryBonus; notice = $"Delivered! +{DeliveryBonus:0} s"; earnings += trip.fare; GrossEarnings += trip.fare; OnFareEarned?.Invoke(trip.fare);
                 Quality.Apply("delivery:" + person.GetEntityId(), trip.missed ? "Passenger delivered at a recovery stop." : "Passenger: Thank you for the safe arrival!", 0f, trip.missed ? 2 : 10, 0f);
                 TripChanged?.Invoke(trip);
             }
@@ -276,15 +446,49 @@ namespace KombiShift2.Gameplay
 
         private void OnDestroy() { if (requestTone != null) Destroy(requestTone); }
 
+        // Manual reset (Backspace / d-pad down / on-screen button) when wedged or facing the wrong way; costs 10 s like a tow.
+        public void ResetOntoRoad()
+        {
+            if (paused || finished || vehicle == null || !RaceStarted) return;
+            if (servicing || vehicle.absoluteSpeed >= 8f) { notice = "Slow down below 8 km/h to reset onto the road."; return; }
+            if (CityRoadRecovery.Place(vehicle.GetComponent<Rigidbody>(), vehicle.transform.forward))
+            { timeRemaining = Mathf.Max(0f, timeRemaining - 10f); notice = "Kombi reset onto the road (−10 s)."; }
+        }
+        public void RequestRepair()
+        {
+            if (paused || finished || Condition == null) return;
+            notice = Condition.Repair() ? "Vehicle repaired." : $"Repair at a stop, below 2 km/h: ${Condition.RepairPrice}";
+        }
+
+        private void RecordCareerTrip(bool completed)
+        {
+            if (careerRecorded || !CareerActive || !RaceStarted || OutcomeTest) return;
+            careerRecorded = true;
+            var trip = CityTripSelection.Selected;
+            float averageFare = StopCount > 1 ? FareForTrip(0, StopCount - 1) : trip.minFare;
+            var results = new List<(KombiCrew crew, int passengers, float gross)>();
+            if (rivals != null) for (int i = 0; i < rivals.Length; i++)
+                if (rivals[i] != null && i < roadCrews.Length) results.Add((roadCrews[i], rivals[i].PassengersTaken, rivals[i].PassengersTaken * averageFare));
+            KombiCareer.RecordTrip(trip, DeliveredHappiness, GrossEarnings, Law != null ? Law.TotalFines : 0, RepairExpenses, FuelSpent, delivered, shiftSeconds - timeRemaining, completed, results);
+        }
+
         private void Finish(bool completed)
         {
             if (finished) return;
             success = completed; finished = true;
+            if (CareerActive)
+            {
+                StarsEarned = KombiStars.Rate(success, delivered, MinimumPassengers, shiftSeconds > 0f ? timeRemaining / shiftSeconds : 0f);
+                // Leaving people at the stops costs stars (like Bus Simulator's left-behind penalty).
+                if (leftBehind > 0) StarsEarned = Mathf.Min(StarsEarned, 1);
+                NewBestStars = !OutcomeTest && KombiStars.Record(CityTripSelection.Selected.id, StarsEarned);
+            }
             if (success)
             {
                 earnings += Mathf.RoundToInt(timeRemaining * .08f);
-                KombiChallenge.SaveBest(Stage, Mathf.RoundToInt(earnings));
+                if (!OutcomeTest) KombiChallenge.SaveBest(Stage, Mathf.RoundToInt(earnings));
             }
+            RecordCareerTrip(reachedTerminal);
             if (vehicle != null) RCCP.SetControl(vehicle, false);
             foreach (var rival in rivals) if (rival != null) rival.StopForShiftEnd();
             Time.timeScale = 0f;
@@ -293,83 +497,85 @@ namespace KombiShift2.Gameplay
 
         private void OnGUI()
         {
+            if (!RaceStarted && !finished && CountdownRemaining > 0f) { DrawRulesCard(); return; }
             if (!paused && !finished) return;
             title ??= new GUIStyle(GUI.skin.label) { fontSize = 26, fontStyle = FontStyle.Bold, alignment = TextAnchor.MiddleCenter };
             body ??= new GUIStyle(GUI.skin.label) { fontSize = 17, alignment = TextAnchor.MiddleCenter, wordWrap = true };
             title.normal.textColor = body.normal.textColor = Color.white;
             if (finished) { DrawResultScreen(); return; }
-            float width = Mathf.Min(440f, Screen.width - 24f);
-            Rect panel = new(Screen.width * .5f - width * .5f, Screen.height * .5f - 180f, width, 360f);
-            GUI.Box(panel, GUIContent.none);
-            GUI.Label(new Rect(panel.x + 12, panel.y + 22, width - 24, 42), paused ? "SHIFT PAUSED" : success ? "YOU WON" : "YOU LOST", title);
-            string outcome = success
-                ? $"Mbare reached. {delivered} passengers delivered; target {MinimumPassengers} reached."
-                : timeRemaining <= 0f
-                    ? $"TIME EXPIRED. Mbare was not reached. {delivered} passengers delivered; target {MinimumPassengers}."
-                    : $"TARGET MISSED at Mbare. {delivered} passengers delivered; {MinimumPassengers} required.";
-            string stats = $"Passengers delivered: {delivered} / {MinimumPassengers}\nRivals collected: {RivalPassengers}   Rivals finished: {RivalsFinished} / {(rivals == null ? 0 : rivals.Length)}\nGross fares: ${GrossEarnings:0.00}  Repairs: ${RepairExpenses}  Fines: ${Law.TotalFines}\nNet + time bonus: ${earnings:0.00}   Best: ${KombiChallenge.Best(Stage)}";
-            string message = paused ? $"{KombiChallenge.Name(Stage)}\nDeliver {MinimumPassengers}+ passengers to Mbare.\nEscape — resume    R — restart" : $"{KombiChallenge.Name(Stage)}\n{outcome}\n\n{stats}";
-            GUI.Label(new Rect(panel.x + 20, panel.y + 78, width - 40, 155), message, body);
-            if (paused)
-            {
-                GUI.Label(new Rect(panel.x + 20, panel.y + 207, width - 40, 24), "MASTER VOLUME", body);
-                AudioListener.volume = GUI.HorizontalSlider(new Rect(panel.x + 30, panel.y + 238, width - 60, 24), AudioListener.volume, 0f, 1f);
-                PlayerPrefs.SetFloat("KombiShift.MasterVolume", AudioListener.volume);
-            }
-            if (GUI.Button(new Rect(panel.x + 16, panel.y + 278, width / 2 - 24, 32), paused ? "RESUME" : "REPLAY"))
-            { if (paused) SetPaused(false); else RestartShift(); }
-            if (GUI.Button(new Rect(panel.center.x + 8, panel.y + 278, width / 2 - 24, 32), "MAIN MENU")) ReturnToMenu();
-            if (success && Stage == KombiStage.Morning && GUI.Button(new Rect(panel.x + 16, panel.y + 318, width - 32, 30), "NEXT: RUSH HOUR")) NextStage();
+            // The pause screen is drawn by KombiPauseMenu.
         }
 
-        // End of shift: results on the left, a map of the pickup route and the path driven on the right.
+        // Pre-race briefing: a centred column over the dimmed street. Route, one line of facts, the three
+        // star goals, and the countdown. No boxes, no paragraphs, nothing moving.
+        private void DrawRulesCard()
+        {
+            var previous = KombiShift2.UI.KombiUI.Begin(out float w, out float h);
+            KombiShift2.UI.KombiUI.Dim(.6f);
+            var trip = CityTripSession.Active ? CityTripSelection.Selected : null;
+            var centre = new GUIStyle(KombiShift2.UI.KombiUI.Heading) { alignment = TextAnchor.UpperCenter };
+            var title = new GUIStyle(KombiShift2.UI.KombiUI.Huge) { alignment = TextAnchor.UpperCenter };
+            var line = new GUIStyle(KombiShift2.UI.KombiUI.Body) { alignment = TextAnchor.UpperCenter };
+            float y = h * .5f - 250f;
+            string label = trip != null ? $"ROUTE {Array.FindIndex(KombiStars.Ordered(trip.origin), t => t.id == trip.id) + 1}   ·   LEVEL {RouteDifficulty}" : KombiChallenge.Name(Stage);
+            KombiShift2.UI.KombiUI.Label(new Rect(0, y, w, 30), label, centre, KombiShift2.UI.KombiUI.Amber);
+            KombiShift2.UI.KombiUI.Label(new Rect(0, y + 30, w, 90), (trip != null ? trip.Label : DestinationName).ToUpperInvariant(), title, KombiShift2.UI.KombiUI.Chalk);
+            string clock = $"{Mathf.FloorToInt(shiftSeconds / 60f)}:{Mathf.FloorToInt(shiftSeconds % 60f):00}";
+            KombiShift2.UI.KombiUI.Label(new Rect(0, y + 122, w, 30), $"Deliver {MinimumPassengers}   ·   {clock} on the clock   ·   {(rivals?.Length ?? 0)} rivals", line, KombiShift2.UI.KombiUI.Muted);
+
+            // Star goals: stars, then one short line each, left-aligned in a narrow centred column.
+            string[] goals = { $"Reach {DestinationName} with {MinimumPassengers} delivered", $"Deliver {MinimumPassengers + 3}", $"Deliver {MinimumPassengers + 6} with time to spare" };
+            float left = w * .5f - 230f;
+            for (int i = 0; i < 3; i++)
+            {
+                float row = y + 190 + i * 46;
+                KombiStars.Draw(new Rect(left, row + 4, 84, 28), i + 1);
+                KombiShift2.UI.KombiUI.Label(new Rect(left + 104, row, 380, 34), goals[i], KombiShift2.UI.KombiUI.Body, KombiShift2.UI.KombiUI.Chalk);
+            }
+            var count = new GUIStyle(KombiShift2.UI.KombiUI.Huge) { fontSize = 110, alignment = TextAnchor.UpperCenter };
+            KombiShift2.UI.KombiUI.Label(new Rect(0, y + 340, w, 130), Mathf.CeilToInt(CountdownRemaining).ToString(), count, KombiShift2.UI.KombiUI.Amber);
+            KombiShift2.UI.KombiUI.Label(new Rect(0, h - 56, w, 24), "ENTER  SKIP", new GUIStyle(KombiShift2.UI.KombiUI.Small) { alignment = TextAnchor.UpperCenter }, KombiShift2.UI.KombiUI.Muted);
+            GUI.matrix = previous;
+        }
+
+        // Results: a static centred column. One header, the stars, one sentence, three numbers, the buttons.
         private void DrawResultScreen()
         {
-            resultText ??= new GUIStyle(GUI.skin.label) { fontSize = 16, alignment = TextAnchor.UpperLeft, wordWrap = true, richText = true };
-            mapLabel ??= new GUIStyle(GUI.skin.label) { fontSize = 12, alignment = TextAnchor.MiddleLeft };
-            resultText.normal.textColor = mapLabel.normal.textColor = Color.white;
-            string destination = CityTripSession.Active ? CityTripSelection.Selected.destination : "Mbare";
-            float width = Mathf.Min(940f, Screen.width - 24f), height = Mathf.Min(540f, Screen.height - 24f);
-            Rect panel = new(Screen.width * .5f - width * .5f, Screen.height * .5f - height * .5f, width, height);
-            GUI.Box(panel, GUIContent.none); GUI.Box(panel, GUIContent.none);
-            GUI.Label(new Rect(panel.x, panel.y + 10, width, 40), success ? "YOU WON" : "YOU LOST", title);
+            var previous = KombiShift2.UI.KombiUI.Begin(out float w, out float h);
+            KombiShift2.UI.KombiUI.Dim(.75f);
+            Color accent = success ? KombiShift2.UI.KombiUI.Amber : KombiShift2.UI.KombiUI.Fail;
+            var centre = new GUIStyle(KombiShift2.UI.KombiUI.Heading) { alignment = TextAnchor.UpperCenter };
+            var header = new GUIStyle(KombiShift2.UI.KombiUI.Huge) { fontSize = 96, alignment = TextAnchor.UpperCenter };
+            var line = new GUIStyle(KombiShift2.UI.KombiUI.Body) { alignment = TextAnchor.UpperCenter };
+            float y = h * .5f - 270f;
+            KombiShift2.UI.KombiUI.Label(new Rect(0, y, w, 30), (CareerActive ? CityTripSelection.Selected.Label : DestinationName).ToUpperInvariant(), centre, KombiShift2.UI.KombiUI.Muted);
+            KombiShift2.UI.KombiUI.Label(new Rect(0, y + 30, w, 110), success ? "TRIP COMPLETE" : "TRIP FAILED", header, accent);
+            if (CareerActive) KombiStars.Draw(new Rect(w * .5f - 96f, y + 148, 192, 64), StarsEarned);
+            string reason = success
+                ? (leftBehind > 0 ? $"{leftBehind} passengers were left at the stops." : StarsEarned < 3 && CareerActive ? $"Deliver {(StarsEarned == 1 ? MinimumPassengers + 3 : MinimumPassengers + 6)} for the next star." : "A perfect run.")
+                : !string.IsNullOrEmpty(failReason) ? failReason : $"Target missed: {delivered} of {MinimumPassengers}.";
+            KombiShift2.UI.KombiUI.Label(new Rect(w * .5f - 400f, y + 228, 800, 56), reason, line, KombiShift2.UI.KombiUI.Chalk);
 
-            bool sideBySide = width >= 640f;
-            float column = sideBySide ? width * .46f : width - 40f;
-            float buttonsTop = panel.yMax - 50f;
-            string outcome = success
-                ? $"{destination} reached. {delivered} passengers delivered; target {MinimumPassengers} reached."
-                : timeRemaining <= 0f
-                    ? $"Time expired before reaching {destination}. {delivered} delivered; target {MinimumPassengers}."
-                    : $"Target missed at {destination}. {delivered} delivered; {MinimumPassengers} required.";
-            string stats =
-                $"<b>{KombiChallenge.Name(Stage)}</b>\n{outcome}\n\n" +
-                $"Passengers delivered: {delivered} / {MinimumPassengers}\n" +
-                $"Rivals collected: {RivalPassengers}\n" +
-                $"Rivals finished: {RivalsFinished} / {(rivals == null ? 0 : rivals.Length)}\n" +
-                $"Gross fares: ${GrossEarnings:0.00}\n" +
-                $"Repairs: ${RepairExpenses}    Fines: ${Law.TotalFines}\n" +
-                $"Net + time bonus: ${earnings:0.00}\n" +
-                $"Best: ${KombiChallenge.Best(Stage)}";
-            Rect textRect = new(panel.x + 20, panel.y + 58, column, buttonsTop - panel.y - 66);
-            // Shrink the font until the text fits, so lines never overlap the buttons.
-            resultText.fontSize = 16;
-            while (resultText.fontSize > 11 && resultText.CalcHeight(new GUIContent(stats), textRect.width) > textRect.height) resultText.fontSize--;
-            GUI.Label(textRect, stats, resultText);
-
-            if (sideBySide)
+            // Three numbers.
+            int left = Mathf.CeilToInt(timeRemaining);
+            string[] values = { $"{delivered}/{MinimumPassengers}", $"{left / 60}:{left % 60:00}", $"${GrossEarnings:0}" };
+            string[] captions = { "Delivered", "Time left", "Fares" };
+            float colW = 200f, x0 = w * .5f - colW * 1.5f;
+            var figure = new GUIStyle(KombiShift2.UI.KombiUI.Number) { alignment = TextAnchor.UpperCenter };
+            var caption = new GUIStyle(KombiShift2.UI.KombiUI.Small) { alignment = TextAnchor.UpperCenter };
+            for (int i = 0; i < 3; i++)
             {
-                float size = Mathf.Min(width - column - 60f, buttonsTop - panel.y - 90f);
-                Rect map = new(panel.xMax - size - 20f, panel.y + 58f, size, size);
-                DrawRouteMap(map);
-                GUI.Label(new Rect(map.x, map.yMax + 2, size, 18), "Grey: route   Yellow: your drive   Green: start   Red: terminal", mapLabel);
+                KombiShift2.UI.KombiUI.Label(new Rect(x0 + i * colW, y + 300, colW, 54), values[i], figure, i == 0 ? (delivered >= MinimumPassengers ? KombiShift2.UI.KombiUI.Win : KombiShift2.UI.KombiUI.Fail) : KombiShift2.UI.KombiUI.Chalk);
+                KombiShift2.UI.KombiUI.Label(new Rect(x0 + i * colW, y + 354, colW, 22), captions[i].ToUpperInvariant(), caption, KombiShift2.UI.KombiUI.Muted);
             }
 
-            bool next = true;
-            float buttonWidth = (width - 40f - (next ? 20f : 10f)) / (next ? 3f : 2f);
-            if (GUI.Button(new Rect(panel.x + 20, buttonsTop, buttonWidth, 34), "REPLAY")) RestartShift();
-            if (GUI.Button(new Rect(panel.x + 30 + buttonWidth, buttonsTop, buttonWidth, 34), "MAIN MENU")) ReturnToMenu();
-            if (next && GUI.Button(new Rect(panel.x + 40 + buttonWidth * 2, buttonsTop, buttonWidth, 34), success && Stage == KombiStage.Morning ? "NEXT: RUSH HOUR - CHOOSE ROUTE" : "NEXT: CHOOSE ROUTE")) NextStage();
+            // Buttons: one primary, then plain ones.
+            string primary = success ? (CareerActive && KombiCareer.DayOver ? "End day" : "Next route") : CanReplay ? "Retry" : "Routes";
+            float bw = 220f, by = y + 430, bx = w * .5f - (bw * 3f + 32f) * .5f;
+            if (KombiShift2.UI.KombiUI.Button(new Rect(bx, by, bw, 52), primary, true)) { if (!success && CanReplay) RestartShift(); else NextStage(); }
+            if (KombiShift2.UI.KombiUI.Button(new Rect(bx + bw + 16, by, bw, 52), success ? (CanReplay ? "Replay" : "Routes") : "Routes")) { if (success && CanReplay) RestartShift(); else NextStage(); }
+            if (KombiShift2.UI.KombiUI.Button(new Rect(bx + (bw + 16) * 2, by, bw, 52), "Main menu")) ReturnToMenu();
+            GUI.matrix = previous;
         }
 
         private void DrawRouteMap(Rect area)

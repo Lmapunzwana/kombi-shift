@@ -25,7 +25,7 @@ namespace KombiShift2.City
         public void Load(bool force=false)
         {
             if(Nodes.Length>0&&!force)return;
-            if(force){Nodes=Array.Empty<CityRoadNode>();spatial.Clear();}
+            if(force){Nodes=Array.Empty<CityRoadNode>();spatial.Clear();incoming=null;}
             var source=network!=null?network:Resources.Load<TextAsset>("CityRoadNetwork");
             if(source==null)return;
             Nodes=JsonUtility.FromJson<CityRoadData>(source.text).nodes;
@@ -120,6 +120,17 @@ namespace KombiShift2.City
                 if(dot>best&&Array.IndexOf(Nodes[candidate].links,destination)>=0){best=dot;before=candidate;}
             }
             return FindDirectedPath(start,destination,initialHeading,before);
+        }
+        List<int>[] incoming;
+        // Nodes with a directed link into [node] (the roads a vehicle can arrive from).
+        public IReadOnlyList<int> Incoming(int node)
+        {
+            if(incoming==null||incoming.Length!=Nodes.Length)
+            {
+                incoming=new List<int>[Nodes.Length];for(int i=0;i<Nodes.Length;i++)incoming[i]=new List<int>();
+                for(int i=0;i<Nodes.Length;i++)if(Nodes[i].links!=null)foreach(int next in Nodes[i].links)if(next>=0&&next<Nodes.Length)incoming[next].Add(i);
+            }
+            return incoming[node];
         }
         public Vector3 LanePoint(IReadOnlyList<int> path,int index,int lane=0)
         {

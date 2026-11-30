@@ -11,6 +11,9 @@ namespace KombiShift2.CameraSystem
         [SerializeField] private Vector3 chaseOffset = new(0f,3.2f,-7.2f);
         [SerializeField] private Vector3 driverEyeOffset = new(.262f,1.33f,.793f);
         [SerializeField] private float positionDamping = 9f;
+        [SerializeField] private float cabinUpResponse = 12f;
+        private Vector3 cabinUp;
+        private bool lookingBack;
         private readonly RaycastHit[] hits = new RaycastHit[96];
         private bool cabView;
         private float orbitYaw, pitch = 19f, distance = 7.6f, cabYaw, cabPitch;
@@ -43,10 +46,12 @@ namespace KombiShift2.CameraSystem
         {
             if(vehicle==null)return;
             OwnGameView();
-            if(Input.GetKeyDown(KeyCode.C))CycleView();
+            if(KombiInput.CameraPressed)CycleView();
             float sensitivity=PlayerPrefs.GetFloat("Kombi.CameraSensitivity",1.6f);
             if(Input.GetMouseButton(1))Orbit(Input.GetAxis("Mouse X")*sensitivity*2f,-Input.GetAxis("Mouse Y")*sensitivity*1.6f);
+            var stick=KombiInput.Look;if(stick.sqrMagnitude>0f)Orbit(stick.x*sensitivity*.5f*Time.unscaledDeltaTime,-stick.y*sensitivity*.4f*Time.unscaledDeltaTime);
             if(!cabView)Zoom(-Input.mouseScrollDelta.y*.7f);
+            lookingBack=KombiInput.LookBack;
             UpdateCamera(false);
         }
         public void OwnGameView()
@@ -72,15 +77,23 @@ namespace KombiShift2.CameraSystem
             Quaternion rotation;
             if(cabView)
             {
+                // The driver's eye is fixed to the seat: no positional lag, so the cabin never slides past the camera.
                 // Keep older serialized scenes on the right-hand driver side too.
                 Vector3 driverOffset=driverEyeOffset;driverOffset.x=Mathf.Abs(driverOffset.x);
-                wanted=vehicle.position+heading*driverOffset;
-                wanted.y=Mathf.Max(wanted.y,groundY+.8f);
-                rotation=Quaternion.Euler(cabPitch,lastHeading+cabYaw,0);
+                // Follow body pitch/roll, filtering only sharp jolts (potholes, humps) so the horizon does not shake.
+                float settle=snap?1f:1f-Mathf.Exp(-cabinUpResponse*Time.unscaledDeltaTime);
+                cabinUp=snap||cabinUp.sqrMagnitude<.5f?vehicle.up:Vector3.Slerp(cabinUp,vehicle.up,settle).normalized;
+                Quaternion cabin=Quaternion.LookRotation(Vector3.ProjectOnPlane(vehicle.forward,cabinUp),cabinUp);
+                // Look back (B): a glance over the shoulder through the rear window.
+                rotation=cabin*Quaternion.Euler(lookingBack?5f:cabPitch,lookingBack?180f:cabYaw,0);
+                transform.SetPositionAndRotation(vehicle.TransformPoint(driverOffset),rotation);
+                var cab=GetComponent<Camera>();cab.fieldOfView=70f;cab.nearClipPlane=.035f;
+                if(shelterParts!=null)foreach(var part in shelterParts)if(part!=null)part.forceRenderingOff=false;
+                return;
             }
             else
             {
-                Quaternion orbit=Quaternion.Euler(pitch,lastHeading+orbitYaw,0);
+                Quaternion orbit=Quaternion.Euler(pitch,lastHeading+orbitYaw+(lookingBack?180f:0f),0);
                 wanted=focus+orbit*Vector3.back*distance;
                 Vector3 delta=wanted-focus;
                 int count=Physics.SphereCastNonAlloc(focus,.24f,delta.normalized,hits,delta.magnitude,~0,QueryTriggerInteraction.Ignore);
@@ -131,11 +144,11 @@ namespace KombiShift2.CameraSystem
             if(vehicle==null)return;
             if(director!=null&&(director.Paused||director.Finished))return;
             if(button==null){button=new GUIStyle(GUI.skin.button){fontSize=14,fontStyle=FontStyle.Bold};hint=new GUIStyle(GUI.skin.label){fontSize=13,alignment=TextAnchor.MiddleCenter};hint.normal.textColor=new Color(.85f,.9f,.92f);}
-            Rect safe=Screen.safeArea;float scale=Mathf.Min(1f,safe.width/900f,safe.height/720f);var old=GUI.matrix;
+            Rect safe=Screen.safeArea;float scale=KombiShift2.UI.KombiHudScale.For(safe);var old=GUI.matrix;
             GUI.matrix=Matrix4x4.TRS(new Vector3(safe.x,Screen.height-safe.yMax),Quaternion.identity,Vector3.one*scale);
             float w=safe.width/scale,h=safe.height/scale;
             if(GUI.Button(new Rect(w-146,h-144,128,32),cabView?"CHASE VIEW  C":"DRIVER VIEW  C",button))CycleView();
-            GUI.Label(new Rect(w*.5f-210,h-54,420,32),"RMB DRAG  Look around    WHEEL  Zoom    C  Camera",hint);
+            GUI.Label(new Rect(w*.5f-330,h-54,660,32),KombiInput.GamepadConnected?"RIGHT STICK  Look    B  Look back    VIEW  Camera    L-STICK  Horn":"RMB DRAG  Look    B  Look back    C  Camera    H  Horn    F  Mirror",hint);
             GUI.matrix=old;
         }
     }

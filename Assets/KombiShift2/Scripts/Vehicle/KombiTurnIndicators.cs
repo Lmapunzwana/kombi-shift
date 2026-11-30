@@ -3,7 +3,7 @@ using UnityEngine;
 
 namespace KombiShift2.Vehicle
 {
-    public enum KombiTurnSignal { Off, Left, Right }
+    public enum KombiTurnSignal { Off, Left, Right, Hazard }
 
     // Project-owned keyboard integration; RCC retains lamp animation, flares and audio.
     [DisallowMultipleComponent]
@@ -34,9 +34,10 @@ namespace KombiShift2.Vehicle
         void Update()
         {
             if(!CanUse())return;
-            if(Input.GetKeyDown(KeyCode.X))Cancel();
-            else if(Input.GetKeyDown(KeyCode.Q))ToggleLeft();
-            else if(Input.GetKeyDown(KeyCode.E))ToggleRight();
+            if(KombiInput.CancelIndicatorsPressed)Cancel();
+            else if(KombiInput.LeftIndicatorPressed)ToggleLeft();
+            else if(KombiInput.RightIndicatorPressed)ToggleRight();
+            else if(KombiInput.HazardPressed)ToggleHazard();
         }
         void LateUpdate()
         {
@@ -45,6 +46,8 @@ namespace KombiShift2.Vehicle
         }
         public void ToggleLeft(){if(CanUse())Select(Signal==KombiTurnSignal.Left?KombiTurnSignal.Off:KombiTurnSignal.Left);}
         public void ToggleRight(){if(CanUse())Select(Signal==KombiTurnSignal.Right?KombiTurnSignal.Off:KombiTurnSignal.Right);}
+        // Hazards: kombis flash them when stopping to load at the roadside.
+        public void ToggleHazard(){if(CanUse())Select(Signal==KombiTurnSignal.Hazard?KombiTurnSignal.Off:KombiTurnSignal.Hazard);}
         public void Cancel(){Select(KombiTurnSignal.Off);}
         void Select(KombiTurnSignal signal){Signal=signal;Apply();}
         void Apply()
@@ -52,7 +55,7 @@ namespace KombiShift2.Vehicle
             if(vehicle==null)return;
             vehicle.indicatorsLeftLights=Signal==KombiTurnSignal.Left;
             vehicle.indicatorsRightLights=Signal==KombiTurnSignal.Right;
-            vehicle.indicatorsAllLights=false;
+            vehicle.indicatorsAllLights=Signal==KombiTurnSignal.Hazard;
             // Clear the rendered lamps too: RCC can retain its last illuminated blink frame.
             if(Signal==KombiTurnSignal.Off)
                 foreach(var lamp in indicatorLamps)if(lamp!=null){lamp.intensity=0f;lamp.enabled=false;}
@@ -61,7 +64,7 @@ namespace KombiShift2.Vehicle
             {
                 lights.indicatorsLeft=Signal==KombiTurnSignal.Left;
                 lights.indicatorsRight=Signal==KombiTurnSignal.Right;
-                lights.indicatorsAll=false;
+                lights.indicatorsAll=Signal==KombiTurnSignal.Hazard;
             }
         }
         void OnDisable(){Cancel();}

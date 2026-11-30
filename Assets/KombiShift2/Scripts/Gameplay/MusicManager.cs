@@ -1,3 +1,4 @@
+using System.Linq;
 using System.Collections.Generic;
 using KombiShift2.Gameplay;
 using UnityEngine;
@@ -76,7 +77,8 @@ public class MusicManager : MonoBehaviour
         }
 
         showDebugOnScreen = false;             // debug status box is not for players
-        userVolume = audioSource.volume;
+        userVolume = PlayerPrefs.GetFloat("KombiShift.MusicVolume", audioSource.volume);
+        AddRadioFolder();
         if (inOnboarding) PlayOnboarding();
     }
 
@@ -193,6 +195,18 @@ public class MusicManager : MonoBehaviour
         new() { name = "Kombi FM - Evening rank",     bpm = 120f, root = 196f, chords = new[] { 0, 5, 7, 5 },  style = Style.KombiFm },
     };
     readonly Dictionary<int, AudioClip> stationCache = new();
+
+    // Drop-in songs: every audio file in Assets/Resources/Radio joins the driving playlist and the radio
+    // (N key), in file-name order. No Inspector setup needed.
+    void AddRadioFolder()
+    {
+        var found = Resources.LoadAll<AudioClip>("Radio");
+        if (found == null || found.Length == 0) return;
+        var list = new List<AudioClip>(drivingTracks ?? new AudioClip[0]);
+        foreach (var clip in found.OrderBy(c => c.name)) if (clip != null && !list.Contains(clip)) list.Add(clip);
+        drivingTracks = list.ToArray();
+        Log("Radio folder: " + found.Length + " song(s) added");
+    }
 
     public void NextRadioStation()
     {
@@ -413,7 +427,7 @@ public class MusicManager : MonoBehaviour
         if (GUILayout.Button(userPaused ? "Play" : "Pause", GUILayout.Width(60f))) ToggleMusic();
         GUILayout.Label("Vol", GUILayout.Width(28f));
         float v = GUILayout.HorizontalSlider(userVolume, 0f, 1f);
-        if (!Mathf.Approximately(v, userVolume)) userVolume = v;
+        if (!Mathf.Approximately(v, userVolume)) { userVolume = v; PlayerPrefs.SetFloat("KombiShift.MusicVolume", v); }
         GUILayout.EndHorizontal();
 
         GUILayout.EndArea();

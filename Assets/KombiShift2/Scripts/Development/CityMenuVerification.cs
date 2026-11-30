@@ -14,7 +14,9 @@ public sealed class CityMenuVerification : MonoBehaviour
 {
     [Serializable] class Report{public List<string> passed=new(),failed=new();}
     static CityMenuVerification owner;Report report=new();bool done;float began;
-    public static void Run(){CityTripSelection.Selected=null;EditorSceneManager.OpenScene("Assets/KombiShift2/Scenes/KombiMainMenu.unity");EditorSettings.enterPlayModeOptionsEnabled=true;EditorSettings.enterPlayModeOptions=EnterPlayModeOptions.DisableDomainReload;new GameObject("City market UI verification",typeof(CityMenuVerification));EditorApplication.isPlaying=true;EditorApplication.ExecuteMenuItem("Window/General/Game");}
+    static string playerLocation;
+    // The scenario starts at the CBD rank; the player's saved kombi location is restored afterwards.
+    public static void Run(){CityTripSelection.Selected=null;playerLocation=PlayerPrefs.GetString("KombiShift2.Location","CBD");CityTripSelection.CurrentLocation="CBD";EditorSceneManager.OpenScene("Assets/KombiShift2/Scenes/KombiMainMenu.unity");EditorSettings.enterPlayModeOptionsEnabled=true;EditorSettings.enterPlayModeOptions=EnterPlayModeOptions.DisableDomainReload;new GameObject("City market UI verification",typeof(CityMenuVerification));EditorApplication.isPlaying=true;EditorApplication.ExecuteMenuItem("Window/General/Game");}
     void Awake(){if(owner!=null&&owner!=this){Destroy(gameObject);return;}owner=this;}
     void Start(){if(owner!=this)return;DontDestroyOnLoad(gameObject);began=Time.realtimeSinceStartup;StartCoroutine(Scenario());}
     void Update(){if(!done&&Time.realtimeSinceStartup-began>100){Check(false,"Trip Market scenario timed out");Finish();}}
@@ -24,7 +26,8 @@ public sealed class CityMenuVerification : MonoBehaviour
         yield return null;yield return null;
         var menu=FindFirstObjectByType<KombiMainMenu>();menu.Activate(0);yield return null;
         var market=FindFirstObjectByType<KombiTripMarket>();Check(market!=null&&market.IsOpen,"Main menu opens the actual Trip Market");
-        foreach(var trip in CityTripCatalog.Load().trips)Check(market.SelectTrip(trip.id),"Market validates and previews "+trip.destination);
+        var here=CityTripSelection.CurrentLocation;var offered=CityTripCatalog.Load().From(here);Check(offered.Length>0&&market.TripCount==offered.Length,"Market offers only routes from "+here);
+        foreach(var trip in offered)Check(market.SelectTrip(trip.id),"Market validates and previews "+trip.origin+" to "+trip.destination);
         market.SelectTrip("borrowdale");KombiChallenge.Selected=KombiStage.RushHour;
         ScreenCapture.CaptureScreenshot(Path.GetFullPath("Docs/Validation/CityInfrastructure/trip-market.png"));yield return new WaitForSecondsRealtime(.5f);
         bool accepted=market.StartSelected();Check(accepted,"Start Trip accepts the selected reachable itinerary");if(!accepted){Finish();yield break;}
@@ -42,7 +45,7 @@ public sealed class CityMenuVerification : MonoBehaviour
         yield return new WaitForSecondsRealtime(3f);ScreenCapture.CaptureScreenshot(Path.GetFullPath("Docs/Validation/CityInfrastructure/city-gameplay-ui.png"));yield return new WaitForSecondsRealtime(.5f);
         Finish();
     }
-    void Finish(){if(done)return;done=true;File.WriteAllText("Docs/Validation/CityInfrastructure/trip-market-results.json",JsonUtility.ToJson(report,true));Debug.Log("KOMBI_CITY_MENU_RESULT "+(report.failed.Count==0?"PASS":"FAIL"));EditorApplication.Exit(report.failed.Count==0?0:1);}
+    void Finish(){if(done)return;done=true;if(playerLocation!=null)CityTripSelection.CurrentLocation=playerLocation;File.WriteAllText("Docs/Validation/CityInfrastructure/trip-market-results.json",JsonUtility.ToJson(report,true));Debug.Log("KOMBI_CITY_MENU_RESULT "+(report.failed.Count==0?"PASS":"FAIL"));EditorApplication.Exit(report.failed.Count==0?0:1);}
     void OnDestroy(){if(owner==this)owner=null;}
 }
 #endif

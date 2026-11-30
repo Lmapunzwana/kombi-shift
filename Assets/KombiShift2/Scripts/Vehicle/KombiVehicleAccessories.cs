@@ -12,6 +12,10 @@ namespace KombiShift2.Vehicle
         private bool lightsOn;
         private bool manualWipers;
         private float wiperPhase;
+        public bool LightsOn => lightsOn;
+        public bool WipersOn => manualWipers;
+        public void ToggleLights() { lightsOn = !lightsOn; foreach (Light light in headlights) if (light != null) light.enabled = lightsOn; }
+        public void ToggleWipers() => manualWipers = !manualWipers;
 
         public void Configure(Light[] lights, Transform left, Transform right, KombiWeatherController weatherController)
         {
@@ -23,12 +27,8 @@ namespace KombiShift2.Vehicle
 
         private void Update()
         {
-            if (Input.GetKeyDown(KeyCode.L))
-            {
-                lightsOn = !lightsOn;
-                foreach (Light light in headlights) if (light != null) light.enabled = lightsOn;
-            }
-            if (Input.GetKeyDown(KeyCode.V)) manualWipers = !manualWipers;
+            if (KombiShift2.Gameplay.KombiInput.LightsPressed) ToggleLights();
+            if (KombiShift2.Gameplay.KombiInput.WipersPressed) ToggleWipers();
             bool active = manualWipers;
             if (leftWiper == null || rightWiper == null) return;
             if (active) wiperPhase += Time.deltaTime * 1.15f;

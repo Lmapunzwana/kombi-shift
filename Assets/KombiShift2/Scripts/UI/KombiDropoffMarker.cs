@@ -26,7 +26,7 @@ namespace KombiShift2.UI
                 {
                     target=director.Stations[trip.destination];float distance=Vector3.Distance(target.ServicePoint.position,director.Vehicle.transform.position);
                     bool aligned=target.MatchesApproach(director.Vehicle.transform);
-                    state=trip.missed?"MISSED — STOP AT A SAFE RECOVERY STATION":distance<director.StoppingRadius&&aligned?(director.Vehicle.absoluteSpeed<2f?"READY":"STOPPING"):"APPROACHING";
+                    state=trip.missed?"MISSED - STOP AT A SAFE RECOVERY STATION":distance<director.StoppingRadius&&aligned?(director.Vehicle.absoluteSpeed<2f?"READY":"STOPPING"):"APPROACHING";
                     ring.enabled=distance<300f;
                 }
                 else if(Time.time>completedUntil){target=null;ring.enabled=false;}
@@ -34,7 +34,18 @@ namespace KombiShift2.UI
             if(target==null||!ring.enabled)return;
             Color color=state=="READY"||state=="COMPLETED"?new Color(.2f,1f,.5f):state.StartsWith("MISSED")?new Color(1,.25f,.18f):new Color(1,.75f,.2f);
             color.a=.55f+Mathf.Sin(Time.time*3f)*.18f;ring.startColor=ring.endColor=color;
-            for(int i=0;i<64;i++){float angle=i*Mathf.PI*2/64;ring.SetPosition(i,target.ServicePoint.position+new Vector3(Mathf.Cos(angle)*3.5f,.07f,Mathf.Sin(angle)*3.5f));}
+            // Outline the bay the kombi body must fit in: the service check allows the centre 1.2 m either side
+            // and the stopping radius along the road; the box adds half a kombi (0.95 m wide, 2.4 m long).
+            var service=target.ServicePoint;Vector3 forward=Vector3.ProjectOnPlane(service.forward,Vector3.up).normalized,right=Vector3.Cross(Vector3.up,forward);
+            float halfWidth=1.2f+.95f,halfLength=director.StoppingRadius+2.4f;
+            for(int i=0;i<64;i++)
+            {
+                float t=i/64f*4f;int side=Mathf.FloorToInt(t);float along=t-side;
+                Vector2 a=side==0?new Vector2(-1,-1):side==1?new Vector2(1,-1):side==2?new Vector2(1,1):new Vector2(-1,1);
+                Vector2 b=side==0?new Vector2(1,-1):side==1?new Vector2(1,1):side==2?new Vector2(-1,1):new Vector2(-1,-1);
+                Vector2 c=Vector2.Lerp(a,b,along);
+                ring.SetPosition(i,service.position+right*(c.x*halfWidth)+forward*(c.y*halfLength)+Vector3.up*.07f);
+            }
         }
         void OnGUI()
         {

@@ -18,6 +18,8 @@ namespace KombiShift2.UI
         private Vector3[][] roads;
         private float nextMapUpdate;
         private GUIStyle label, small, number, heading;
+        private bool detailed;
+        private KombiShift2.Weather.KombiWeatherController weather;
         public Transform[] RoutePoints => routePoints;
         public struct Layout { public Rect Map, Speed, Objective, Stats; }
         public static Layout GetLayout(float width, float height) => new()
@@ -33,6 +35,7 @@ namespace KombiShift2.UI
 
         private void Awake()
         {
+            detailed = PlayerPrefs.GetInt("KombiShift.HudDetail", 0) == 1;
             pixel = new Texture2D(1,1); pixel.SetPixel(0,0,Color.white); pixel.Apply();
             map = new Texture2D(MapSize,MapSize,TextureFormat.RGBA32,false) { filterMode = FilterMode.Bilinear };
             background = new Color32[MapSize*MapSize]; pixels = new Color32[background.Length];
@@ -41,6 +44,12 @@ namespace KombiShift2.UI
                 float radius = Vector2.Distance(new Vector2(x,y),new Vector2(MapSize*.5f,MapSize*.5f));
                 background[y*MapSize+x] = radius > 127f ? new Color32(0,0,0,0) : radius > 123f ? new Color32(211,220,223,255) : new Color32(13,23,29,255);
             }
+            BuildRoads();
+        }
+
+        // Not serialized: rebuilt if a script reload during Play mode cleared it, so the map keeps drawing.
+        private void BuildRoads()
+        {
             var splines = FindObjectsByType<BezierSpline>(FindObjectsSortMode.None);
             roads = new Vector3[splines.Length][];
             for (int s=0;s<splines.Length;s++)
@@ -52,8 +61,11 @@ namespace KombiShift2.UI
 
         private void Update()
         {
+            if (KombiInput.HudDetailPressed) { detailed = !detailed; PlayerPrefs.SetInt("KombiShift.HudDetail", detailed ? 1 : 0); }
             if (vehicle == null || (gameDirector != null && (gameDirector.Paused || gameDirector.Finished)) || Time.unscaledTime < nextMapUpdate) return;
             nextMapUpdate = Time.unscaledTime + .15f;
+            if (roads == null) BuildRoads();
+            if (map == null || pixels == null || background == null) Awake();
             Array.Copy(background,pixels,pixels.Length);
             var city=CityRoadNetwork.Active;
             if(city!=null)
@@ -142,7 +154,7 @@ namespace KombiShift2.UI
                 heading.fontStyle = FontStyle.Bold;
             }
             Rect safe=Screen.safeArea;
-            float scale=Mathf.Min(1f,safe.width/900f,safe.height/720f);
+            float scale=KombiHudScale.For(safe);
             Matrix4x4 previous=GUI.matrix;
             Color previousColor=GUI.color;
             GUI.matrix=Matrix4x4.TRS(new Vector3(safe.x,Screen.height-safe.yMax),Quaternion.identity,Vector3.one*scale);
@@ -150,16 +162,16 @@ namespace KombiShift2.UI
             Layout layout=GetLayout(width,height);
             Panel(layout.Objective); Panel(layout.Stats); Panel(layout.Speed);
             int current=Mathf.Min(gameDirector.CurrentStop+1,gameDirector.StopCount);
-            string objective=current==gameDirector.StopCount ? "MBARE DROP-OFF" : $"PICKUP {current} / {gameDirector.StopCount-1}";
+            string objective=current==gameDirector.StopCount ? gameDirector.DestinationName.ToUpperInvariant()+" DROP-OFF" : $"PICKUP {current} / {gameDirector.StopCount-1}";
             GUI.Label(new Rect(30,23,layout.Objective.width-24,24),objective,heading);
-            GUI.Label(new Rect(30,47,layout.Objective.width-24,22),$"{gameDirector.Passengers} aboard   ·   Rivals collected {gameDirector.RivalPassengers}",label);
+            GUI.Label(new Rect(30,47,layout.Objective.width-24,22),$"{gameDirector.Passengers} aboard   ·   {gameDirector.StrandedPassengers} waiting at stops   ·   Rivals {gameDirector.RivalPassengers}",label);
             GUI.Label(new Rect(30,70,layout.Objective.width-24,20),gameDirector.Notice,small);
             int seconds=Mathf.CeilToInt(gameDirector.TimeRemaining);
             GUI.Label(new Rect(layout.Stats.x+14,23,180,24),$"${gameDirector.Earnings:0.00} net    {seconds/60:00}:{seconds%60:00}",label);
-            GUI.Label(new Rect(layout.Stats.x+14,48,180,22),$"{KombiChallenge.Name(gameDirector.Stage)} / {gameDirector.MinimumPassengers}+",small);
+            GUI.Label(new Rect(layout.Stats.x+14,48,180,22),$"Delivered {gameDirector.Delivered} / {gameDirector.MinimumPassengers} target",small);
             GUI.color=Color.white; GUI.DrawTexture(layout.Map,map);
             var guidance=CityRoadNetwork.Active!=null?CityRoadNetwork.Active.GetComponent<CityNavigation>():null;
-            if(guidance!=null)GUI.Label(new Rect(245,Screen.height-65,420,45),guidance.Instruction+"  /  "+Mathf.RoundToInt(guidance.Remaining)+" m",small);
+            if(guidance!=null)GUI.Label(new Rect(245,height-65,420,45),guidance.Instruction+"  /  "+Mathf.RoundToInt(guidance.Remaining)+" m",small);
             float distance=Vector3.Distance(vehicle.transform.position,gameDirector.CurrentTarget);
             GUI.Label(new Rect(24,layout.Map.yMax+2,208,22),$"NEXT STOP   {distance:0} m",heading);
             GUI.color=new Color(.21f,.79f,.85f);GUI.DrawTexture(new Rect(24,layout.Map.yMax+27,6,6),pixel);GUI.color=Color.white;
@@ -173,12 +185,29 @@ namespace KombiShift2.UI
             GUI.Label(new Rect(layout.Speed.x+15,layout.Speed.y+48,110,25),$"km/h     G {gear}",small);
             GUI.color=new Color(.88f,.67f,.29f);GUI.DrawTexture(new Rect(layout.Speed.x,layout.Speed.yMax-3,128,3),pixel);
             // Secondary status remains grouped below the existing time/earnings panel.
-            Rect condition = new Rect(layout.Stats.x, 88, 200, 112);
+            // Compact by default (U / right-stick click for full detail): only what needs attention right now.
+            var lines = new System.Collections.Generic.List<string>();
+            if (weather == null) weather = FindFirstObjectByType<KombiShift2.Weather.KombiWeatherController>();
+            if (weather != null) lines.Add($"{weather.Clock}   {WeatherName(weather.CurrentWeather)}");
+            float health = gameDirector.Condition.Health;
+            if (detailed || gameDirector.CareerActive)
+            {
+                float today = KombiCareer.Today.Net + gameDirector.GrossEarnings - gameDirector.Law.TotalFines - gameDirector.RepairExpenses - gameDirector.FuelSpent;
+                if (gameDirector.CareerActive) lines.Add($"Owner ${KombiCareer.OwnerTarget:0}: ${today:0.00} today");
+            }
+            lines.Add($"Delivered {gameDirector.Delivered}   Limit {gameDirector.Law.SpeedLimit:0}");
+            if (detailed || health < 85f) lines.Add($"Condition {health:0}%   T repair ${gameDirector.Condition.RepairPrice}");
+            if (detailed || gameDirector.Law.TotalFines > 0) lines.Add($"Fines ${gameDirector.Law.TotalFines}");
+            if (detailed)
+            {
+                lines.Add($"XP {gameDirector.Quality.XP}   Happiness {gameDirector.Happiness:0}%");
+                if (gameDirector.CareerActive) lines.Add($"Day {KombiCareer.Day} {KombiCareer.Clock}  Diesel ${gameDirector.FuelSpent:0.00}");
+                if (gameDirector.CareerActive) lines.Add($"Reputation {KombiCareer.Reputation:0}");
+            }
+            lines.Add(detailed ? "U: compact HUD" : "U: more detail");
+            Rect condition = new Rect(layout.Stats.x, 88, 200, 12 + lines.Count * 24);
             Panel(condition);
-            GUI.Label(new Rect(condition.x+12,92,180,22), $"Condition {gameDirector.Condition.Health:0}%   Limit {gameDirector.Law.SpeedLimit:0}", small);
-            GUI.Label(new Rect(condition.x+12,116,180,22), $"XP {gameDirector.Quality.XP}   Happiness {gameDirector.Happiness:0}%", small);
-            GUI.Label(new Rect(condition.x+12,140,180,22), $"Delivered {gameDirector.Delivered}   Fines ${gameDirector.Law.TotalFines}", small);
-            GUI.Label(new Rect(condition.x+12,164,180,22), $"T: repair at stop (${gameDirector.Condition.RepairPrice})", small);
+            for (int n = 0; n < lines.Count; n++) GUI.Label(new Rect(condition.x+12,92+n*24,180,22), lines[n], small);
             if (!string.IsNullOrEmpty(gameDirector.DropRequest))
             {
                 Panel(new Rect(18,104,Mathf.Min(460,width-260),48));
@@ -192,12 +221,17 @@ namespace KombiShift2.UI
                     if (rival == null) continue;
                     GUI.color = rival.MarkerColor;
                     string claim = rival.Target == null ? rival.State.ToString() : $"{rival.Target.name} {Vector3.Distance(rival.transform.position,rival.Target.ServicePoint.position):0}m";
-                    GUI.Label(new Rect(24,rivalY,Mathf.Min(560,width-260),22), $"{rival.name.Replace("Rival Kombi — ","")}: {rival.PassengersTaken} | {claim}", small);
+                    GUI.Label(new Rect(24,rivalY,Mathf.Min(560,width-260),22), detailed ? $"{rival.name.Replace("Rival Kombi - ","")}: {rival.PassengersTaken} | {claim}" : $"{rival.name.Replace("Rival Kombi - ","")}: {rival.PassengersTaken} aboard", small);
                     rivalY += 24f;
                 }
             }
             GUI.matrix=previous;GUI.color=previousColor;
         }
+        static string WeatherName(KombiShift2.Weather.KombiWeather value) => value switch
+        {
+            KombiShift2.Weather.KombiWeather.LightRain => "Light rain", KombiShift2.Weather.KombiWeather.HeavyRain => "Heavy rain",
+            KombiShift2.Weather.KombiWeather.MorningFog => "Mist", _ => value.ToString()
+        };
         private static GUIStyle Style(int size,TextAnchor alignment,Color color)
         { var style=new GUIStyle(GUI.skin.label) { fontSize=size,alignment=alignment };style.normal.textColor=color;return style; }
         private void Panel(Rect rect)
