@@ -29,7 +29,7 @@ namespace KombiShift2.UI
         void Start()
         {
             director ??= GetComponent<KombiShiftGameDirector>();
-            mirrorOn = PlayerPrefs.GetInt(MirrorKey, 1) == 1;
+            mirrorOn = true;   // the mirror is on at the start of every shift; F (or the MIRROR button) hides it while driving
             pixel = new Texture2D(1, 1); pixel.SetPixel(0, 0, Color.white); pixel.Apply();
             hornClip = HornClip();
         }
